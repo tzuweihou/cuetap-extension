@@ -142,12 +142,14 @@ for (const rel of jsFiles) {
   assert.ok(!/\beval\s*\(/.test(code), `Unsafe eval() found in ${rel}`);
 }
 
-// 12. Verify native subtitle hiding hardening & sponsor links config
+// 12. Verify native subtitle hiding hardening, toolbar auto-hide & sponsor links config
 const overlayCode = fs.readFileSync(path.join(ROOT, 'content/overlay.js'), 'utf8');
 assert.ok(overlayCode.includes('hiddenByCueTapTracks'), 'Must track CueTap-hidden textTracks for restoration');
 assert.ok(overlayCode.includes("-webkit-media-text-track-container"), 'Must hide WebKit shadow DOM caption container');
 assert.ok(overlayCode.includes("addEventListener('change'"), 'Must listen for textTracks change events');
 assert.ok(overlayCode.includes('data-cuetap-native-caption'), 'Must tag dynamically detected DOM caption nodes');
+assert.ok(!overlayCode.includes('.lg-toolbar:focus-within'), 'Must not trap toolbar visible via :focus-within');
+assert.ok(overlayCode.includes('scheduleToolbarHide'), 'Must implement idle auto-hide timer for toolbar');
 
 const { SUPPORT_LINKS } = await import('../shared/constants.js');
 assert.ok(/^https:\/\//.test(SUPPORT_LINKS.buyMeACoffee), 'Buy Me a Coffee URL must be HTTPS');

@@ -893,11 +893,19 @@
         transition: opacity 0.18s ease, transform 0.18s ease;
         box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.16);
       }
-      .lg-root:hover .lg-toolbar,
-      .lg-toolbar:focus-within,
-      .lg-root.pinned-bar .lg-toolbar {
+      .lg-toolbar > * {
+        pointer-events: none;
+      }
+      .lg-root.bar-visible .lg-toolbar,
+      .lg-root.pinned-bar .lg-toolbar,
+      .lg-toolbar:has(:focus-visible) {
         opacity: 1;
         transform: translateY(0);
+      }
+      .lg-root.bar-visible .lg-toolbar > *,
+      .lg-root.pinned-bar .lg-toolbar > *,
+      .lg-toolbar:has(:focus-visible) > * {
+        pointer-events: auto;
       }
 
       .lg-drag {
@@ -1537,7 +1545,12 @@
       moreMenu.classList.add('hidden');
       moreBtn.classList.remove('active');
       const text = getCurrentOriginalText();
-      if (text) openGrammarPopover(text);
+      if (text) {
+        openGrammarPopover(text);
+      } else {
+        container.classList.remove('pinned-bar');
+        showHudToast('目前沒有可解析的台詞');
+      }
     });
 
     const transToggleBtn = createEl('button', 'lg-btn icon-pill active', '譯');
@@ -1576,6 +1589,7 @@
       moreMenu.classList.toggle('hidden', !opening);
       moreBtn.classList.toggle('active', opening);
       container.classList.toggle('pinned-bar', opening);
+      if (!opening) scheduleToolbarHide(1200);
     });
 
     toolbar.append(dragHandle, modeBtn, grammarBtn, transToggleBtn, webFsBtn, moreBtn);
@@ -1588,12 +1602,79 @@
     subBox.append(origLine, transLine);
     container.appendChild(subBox);
 
-    // Drag vertical positioning
+    // Smart auto-hide controller (replaces sticky CSS :hover & :focus-within)
     let dragging = false;
+    let toolbarIdleTimer = null;
+    let toolbarLeaveTimer = null;
+
+    function isToolbarLockedOpen() {
+      return (
+        dragging ||
+        !moreMenu.classList.contains('hidden') ||
+        !popover.classList.contains('hidden')
+      );
+    }
+
+    function hideToolbarNow() {
+      clearTimeout(toolbarIdleTimer);
+      clearTimeout(toolbarLeaveTimer);
+      if (isToolbarLockedOpen()) return;
+      container.classList.remove('bar-visible');
+    }
+
+    function scheduleToolbarHide(delayMs = 2200) {
+      clearTimeout(toolbarIdleTimer);
+      if (isToolbarLockedOpen()) return;
+      toolbarIdleTimer = setTimeout(() => {
+        if (!isToolbarLockedOpen()) {
+          container.classList.remove('bar-visible');
+        }
+      }, delayMs);
+    }
+
+    function revealToolbar(idleDelayMs = 2200) {
+      clearTimeout(toolbarLeaveTimer);
+      container.classList.add('bar-visible');
+      scheduleToolbarHide(idleDelayMs);
+    }
+
+    function onSurfaceLeave() {
+      clearTimeout(toolbarLeaveTimer);
+      if (isToolbarLockedOpen()) return;
+      toolbarLeaveTimer = setTimeout(() => {
+        if (!isToolbarLockedOpen()) {
+          container.classList.remove('bar-visible');
+        }
+      }, 220);
+    }
+
+    for (const surface of [subBox, toolbar, moreMenu, popover]) {
+      surface.addEventListener('pointerenter', () => revealToolbar(2200));
+      surface.addEventListener('pointermove', () => revealToolbar(2200), { passive: true });
+      surface.addEventListener('pointerleave', onSurfaceLeave);
+    }
+
+    // Mouse-clicking a toolbar button must never trap focus and keep the toolbar stuck
+    toolbar.addEventListener('click', (e) => {
+      if (e.detail > 0) {
+        const btn = e.target?.closest ? e.target.closest('button') : null;
+        if (btn && typeof btn.blur === 'function') btn.blur();
+      }
+      if (!isToolbarLockedOpen()) scheduleToolbarHide(1800);
+    });
+
+    // Clear stuck hover state when cursor exits an embedded iframe or browser window
+    document.addEventListener('mouseleave', hideToolbarNow);
+    window.addEventListener('blur', hideToolbarNow);
+
+    // Drag vertical positioning
     let startY = 0;
     let startPct = bottomOffsetPct;
     dragHandle.addEventListener('pointerdown', (e) => {
       dragging = true;
+      clearTimeout(toolbarIdleTimer);
+      clearTimeout(toolbarLeaveTimer);
+      container.classList.add('bar-visible');
       startY = e.clientY;
       startPct = bottomOffsetPct;
       dragHandle.setPointerCapture(e.pointerId);
@@ -1606,18 +1687,23 @@
       bottomOffsetPct = Math.max(2, Math.min(82, startPct + deltaPct));
       container.style.setProperty('--lg-bottom', `${bottomOffsetPct.toFixed(1)}%`);
     });
-    dragHandle.addEventListener('pointerup', (e) => {
+    const finishDrag = (e) => {
+      if (!dragging) return;
       dragging = false;
       try {
         dragHandle.releasePointerCapture(e.pointerId);
       } catch {
         // Ignore
       }
-    });
+      scheduleToolbarHide(1800);
+    };
+    dragHandle.addEventListener('pointerup', finishDrag);
+    dragHandle.addEventListener('pointercancel', finishDrag);
     dragHandle.addEventListener('dblclick', () => {
       bottomOffsetPct = 8;
       container.style.setProperty('--lg-bottom', '8%');
       showHudToast('字幕位置已重設');
+      scheduleToolbarHide(1800);
     });
 
     // Phrase drag selection lookup inside original subtitle line
@@ -1653,6 +1739,7 @@
           moreBtn.classList.remove('active');
           if (popover.classList.contains('hidden')) {
             container.classList.remove('pinned-bar');
+            hideToolbarNow();
           }
         }
       }
@@ -2149,6 +2236,7 @@
     if (!ui?.popover) return;
     ui.popover.classList.add('hidden');
     ui.container.classList.remove('pinned-bar');
+    ui.container.classList.remove('bar-visible');
     popoverPauseGuardUntil = 0;
     if (pausedByPopover && activeVideo && activeVideo.paused) {
       pausedByPopover = false;
@@ -2407,16 +2495,31 @@
   // --- Keyboard Shortcuts (A / S / D / E / R) ---
 
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && isWebFullscreen) {
-      e.preventDefault();
-      if (window === window.top && !activeVideo) {
-        isWebFullscreen = false;
-        clearWebFullscreenInDocument();
-        sendRuntimeMessage({ type: 'TOGGLE_WEB_FULLSCREEN', active: false });
-      } else {
-        toggleWebFullscreen(false);
+    if (e.key === 'Escape') {
+      if (ui?.popover && !ui.popover.classList.contains('hidden')) {
+        e.preventDefault();
+        closePopover();
+        return;
       }
-      return;
+      if (ui?.moreMenu && !ui.moreMenu.classList.contains('hidden')) {
+        e.preventDefault();
+        ui.moreMenu.classList.add('hidden');
+        ui.moreBtn?.classList.remove('active');
+        ui.container.classList.remove('pinned-bar');
+        ui.container.classList.remove('bar-visible');
+        return;
+      }
+      if (isWebFullscreen) {
+        e.preventDefault();
+        if (window === window.top && !activeVideo) {
+          isWebFullscreen = false;
+          clearWebFullscreenInDocument();
+          sendRuntimeMessage({ type: 'TOGGLE_WEB_FULLSCREEN', active: false });
+        } else {
+          toggleWebFullscreen(false);
+        }
+        return;
+      }
     }
 
     if (!settings.enabled || !settings.shortcutsEnabled || !activeVideo) return;
