@@ -1,0 +1,2750 @@
+(function () {
+  'use strict';
+
+  if (window.__CUETAP_OVERLAY_INSTALLED__) return;
+  window.__CUETAP_OVERLAY_INSTALLED__ = true;
+
+  const Parser = globalThis.CueTapParser;
+  if (!Parser) return;
+
+  const EVENT_IN = '__cuetap_bridge__';
+  const EVENT_READY = '__cuetap_ready__';
+  const HOST_ID = 'cuetap-shadow-host';
+  const NATIVE_HIDE_STYLE_ID = 'cuetap-hide-native-subs';
+  const NATIVE_CAPTION_ATTR = 'data-cuetap-native-caption';
+
+  const NATIVE_CAPTION_SELECTORS = [
+    '.ytp-caption-window-container',
+    '.jw-captions',
+    '.vjs-text-track-display',
+    '.vjs-text-track-cue',
+    '.art-subtitle',
+    '.plyr__captions',
+    '.shaka-text-container',
+    '.player-timedtext',
+    '.dplayer-subtitle',
+    '.xgplayer-texttrack',
+    '.bpx-player-subtitle-wrap',
+    '.fluid_subtitles_container',
+    '.mejs__captions-layer',
+    '.fp-captions',
+    '.vp-captions',
+    '[data-media-captions]',
+    '.bmpui-ui-subtitle-overlay',
+    '.libassjs-canvas-parent',
+    '[data-subtitle]',
+    `[${NATIVE_CAPTION_ATTR}="1"]`
+  ];
+
+  const DOM_CAPTION_QUERY = [
+    '.jw-text-track-cue',
+    '.jw-captions-text',
+    '.vjs-text-track-cue',
+    '.art-subtitle',
+    '.plyr__caption',
+    '.shaka-text-container span',
+    '.ytp-caption-segment',
+    '.player-timedtext-text-container',
+    '.dplayer-subtitle',
+    '[class*="subtitle" i]:not(#cuetap-shadow-host)',
+    '[class*="caption-text" i]:not(#cuetap-shadow-host)'
+  ].join(',');
+
+  const DEFAULT_SETTINGS = {
+    enabled: true,
+    sourceLang: 'auto',
+    targetLang: 'zh-TW',
+    showTranslation: true,
+    hideNativeSubtitles: true,
+    theme: 'classic',
+    watchMode: 'normal',
+    fontSize: 22,
+    translationScale: 0.82,
+    autoPauseOnWordClick: true,
+    shortcutsEnabled: true,
+    slowPlaybackRate: 0.72,
+    aiProvider: 'free'
+  };
+
+  let settings = { ...DEFAULT_SETTINGS };
+  let savedWordsSet = new Set();
+
+  // Captured tracks in this frame: id -> { id, label, source, lang, cues: [] }
+  const tracksMap = new Map();
+  let activeTrackId = null;
+  let offsetSec = 0;
+  let domFallbackText = '';
+  let lastCueIndex = -1;
+  let lastAutoPausedCueIdx = -1;
+  let slowReplayTargetEnd = null;
+  let normalPlaybackRateBeforeSlow = 1;
+  let pausedByPopover = false;
+  let popoverPauseGuardUntil = 0;
+  let bottomOffsetPct = 8; // draggable vertical offset from bottom (percentage)
+  let isWebFullscreen = false;
+  let webFsTargetEl = null;
+  const WEB_FS_STYLE_ID = 'cuetap-web-fullscreen-style';
+
+  // Translation cache local to frame: original text -> translated text
+  const translationMap = new Map();
+  const inFlightTranslations = new Set();
+  let translationQueue = new Set();
+  let translateFlushTimer = null;
+
+  // Video & DOM references
+  let activeVideo = null;
+  let shadowHost = null;
+  let shadowRoot = null;
+  let ui = null;
+  let videoObserver = null;
+  let domSubtitleObserver = null;
+  let transcriptSyncTimer = null;
+
+  // --- Utilities ---
+
+  function sendRuntimeMessage(msg) {
+    return new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage(msg, (resp) => {
+          if (chrome.runtime.lastError) {
+            resolve({ ok: false, error: chrome.runtime.lastError.message });
+            return;
+          }
+          resolve(resp || { ok: false });
+        });
+      } catch (err) {
+        resolve({ ok: false, error: err?.message || 'Runtime disconnected' });
+      }
+    });
+  }
+
+  function getActiveTrack() {
+    if (!activeTrackId) return null;
+    return tracksMap.get(activeTrackId) || null;
+  }
+
+  function getActiveCues() {
+    const track = getActiveTrack();
+    return track ? track.cues : [];
+  }
+
+  function clearEl(el) {
+    while (el && el.firstChild) el.removeChild(el.firstChild);
+  }
+
+  function createEl(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text != null) el.textContent = String(text);
+    return el;
+  }
+
+  function speakText(text, langHint) {
+    if (!text || typeof speechSynthesis === 'undefined') return;
+    try {
+      speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(text);
+      const lang = langHint && langHint !== 'auto' ? langHint : Parser.detectTextLanguage(text);
+      const langMap = {
+        en: 'en-US',
+        ja: 'ja-JP',
+        ko: 'ko-KR',
+        zh: 'zh-TW',
+        es: 'es-ES',
+        fr: 'fr-FR',
+        de: 'de-DE',
+        it: 'it-IT',
+        pt: 'pt-BR',
+        ru: 'ru-RU',
+        th: 'th-TH'
+      };
+      utter.lang = langMap[lang] || lang || 'en-US';
+      utter.rate = 0.92;
+      speechSynthesis.speak(utter);
+    } catch {
+      // Ignore speech synthesis errors
+    }
+  }
+
+  function formatClock(sec) {
+    const s = Math.max(0, Math.floor(sec || 0));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${m}:${String(r).padStart(2, '0')}`;
+  }
+
+  function isEditableTarget(target) {
+    if (!target) return false;
+    const tag = (target.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
+    if (target.isContentEditable) return true;
+    return false;
+  }
+
+  // --- Native Subtitle Hiding ---
+
+  const hiddenByCueTapTracks = new WeakSet();
+  const boundTrackListVideos = new WeakSet();
+  const detectedDomCaptionNodes = new Set();
+
+  function markDetectedNativeCaptionNode(node) {
+    if (!node || node.nodeType !== 1 || node.id === HOST_ID) return;
+    if (node.closest && node.closest(`#${HOST_ID}`)) return;
+    detectedDomCaptionNodes.add(node);
+    if (settings.enabled && settings.hideNativeSubtitles) {
+      node.setAttribute(NATIVE_CAPTION_ATTR, '1');
+    }
+  }
+
+  function clearDetectedNativeCaptionAttrs(clearSet = false) {
+    for (const node of detectedDomCaptionNodes) {
+      try {
+        if (node && node.removeAttribute) {
+          node.removeAttribute(NATIVE_CAPTION_ATTR);
+        }
+      } catch {
+        // Ignore detached/cross-realm errors
+      }
+    }
+    if (clearSet) detectedDomCaptionNodes.clear();
+  }
+
+  function syncNativeSubtitleVisibility() {
+    const shouldHide =
+      settings.enabled &&
+      settings.hideNativeSubtitles &&
+      Boolean(activeVideo) &&
+      (getActiveCues().length > 0 || Boolean(domFallbackText));
+
+    let styleEl = document.getElementById(NATIVE_HIDE_STYLE_ID);
+    if (shouldHide) {
+      if (!styleEl) {
+        styleEl = document.createElement('style');
+        styleEl.id = NATIVE_HIDE_STYLE_ID;
+        styleEl.textContent = `
+          ${NATIVE_CAPTION_SELECTORS.join(', ')} {
+            opacity: 0 !important;
+            visibility: hidden !important;
+            pointer-events: none !important;
+          }
+          video::-webkit-media-text-track-container,
+          video::-webkit-media-text-track-display,
+          video::-webkit-media-text-track-display-backdrop {
+            display: none !important;
+            opacity: 0 !important;
+            visibility: hidden !important;
+          }
+          video::cue {
+            color: transparent !important;
+            background: transparent !important;
+            background-color: transparent !important;
+            text-shadow: none !important;
+            visibility: hidden !important;
+          }
+        `;
+        (document.head || document.documentElement).appendChild(styleEl);
+      }
+      if (activeVideo && activeVideo.textTracks) {
+        for (const tt of activeVideo.textTracks) {
+          if (tt.mode === 'showing') {
+            hiddenByCueTapTracks.add(tt);
+            try {
+              tt.mode = 'hidden';
+            } catch {
+              // Ignore
+            }
+          }
+        }
+      }
+      for (const node of detectedDomCaptionNodes) {
+        if (node && node.isConnected) {
+          node.setAttribute(NATIVE_CAPTION_ATTR, '1');
+        } else {
+          detectedDomCaptionNodes.delete(node);
+        }
+      }
+    } else {
+      if (styleEl) styleEl.remove();
+      clearDetectedNativeCaptionAttrs(false);
+      if (activeVideo && activeVideo.textTracks) {
+        for (const tt of activeVideo.textTracks) {
+          if (hiddenByCueTapTracks.has(tt) && tt.mode === 'hidden') {
+            try {
+              tt.mode = 'showing';
+            } catch {
+              // Ignore
+            }
+            hiddenByCueTapTracks.delete(tt);
+          }
+        }
+      }
+    }
+  }
+
+  // --- Translation Pipeline (Lookahead + Batching) ---
+
+  function queueTranslation(texts) {
+    if (!settings.enabled || !settings.showTranslation) return;
+    let added = false;
+    for (const raw of texts) {
+      const t = String(raw || '').trim();
+      if (!t || translationMap.has(t) || inFlightTranslations.has(t)) continue;
+      translationQueue.add(t);
+      added = true;
+    }
+    if (!added) return;
+    if (!translateFlushTimer) {
+      translateFlushTimer = setTimeout(flushTranslationQueue, 80);
+    }
+  }
+
+  async function flushTranslationQueue() {
+    translateFlushTimer = null;
+    const batch = [...translationQueue].slice(0, 20);
+    if (!batch.length) return;
+    for (const t of batch) {
+      translationQueue.delete(t);
+      inFlightTranslations.add(t);
+    }
+
+    const resp = await sendRuntimeMessage({
+      type: 'TRANSLATE_BATCH',
+      texts: batch
+    });
+
+    for (const t of batch) {
+      inFlightTranslations.delete(t);
+    }
+
+    if (resp?.ok && resp.translations) {
+      for (const [orig, trans] of Object.entries(resp.translations)) {
+        if (trans) translationMap.set(orig, trans);
+      }
+      renderCurrentSubtitle(true);
+      scheduleTranscriptSync();
+    }
+
+    if (translationQueue.size > 0) {
+      translateFlushTimer = setTimeout(flushTranslationQueue, 120);
+    }
+  }
+
+  function pretranslateWindow(centerIndex) {
+    const cues = getActiveCues();
+    if (!cues.length || !settings.showTranslation) return;
+    const start = Math.max(0, centerIndex - 2);
+    const end = Math.min(cues.length - 1, centerIndex + 14);
+    const slice = [];
+    for (let i = start; i <= end; i++) {
+      slice.push(cues[i].text);
+    }
+    queueTranslation(slice);
+  }
+
+  // --- Track Management ---
+
+  function registerTrack({ id, label, source, lang = '', cues }) {
+    if (!Array.isArray(cues) || !cues.length) return;
+    const cleanId = id || `${source}-${tracksMap.size + 1}`;
+    const existing = tracksMap.get(cleanId);
+    const track = {
+      id: cleanId,
+      label: label || source || '字幕軌',
+      source: source || 'detected',
+      lang,
+      cues
+    };
+    tracksMap.set(cleanId, track);
+
+    // Prefer manual uploaded > newly loaded rich tracks over tiny tracks
+    if (
+      !activeTrackId ||
+      source === 'upload' ||
+      (!existing && cues.length > (getActiveCues().length || 0) && activeTrackId !== 'upload')
+    ) {
+      activeTrackId = cleanId;
+      lastCueIndex = -1;
+      lastAutoPausedCueIdx = -1;
+      domFallbackText = '';
+    }
+
+    refreshTrackSelector();
+    syncNativeSubtitleVisibility();
+
+    if (activeVideo) {
+      const idx = Parser.findActiveCueIndex(getActiveCues(), activeVideo.currentTime, offsetSec);
+      pretranslateWindow(Math.max(0, idx));
+      renderCurrentSubtitle(true);
+      scheduleTranscriptSync();
+    }
+  }
+
+  function formatFriendlyTrackLabel(track, index) {
+    const raw = String(track?.label || '').trim();
+    const langNames = {
+      en: '英文',
+      ja: '日文',
+      ko: '韓文',
+      zh: '中文',
+      es: '西班牙文',
+      fr: '法文',
+      de: '德文',
+      th: '泰文',
+      ru: '俄文'
+    };
+
+    if (track?.source === 'youtube' || track?.source === 'upload') {
+      return raw || `字幕軌 ${index + 1}`;
+    }
+
+    // Replace ugly numeric/hash filenames like "1956048949.vtt (fetch)" with clean labels
+    const cleaned = raw.replace(/\s*\((fetch|xhr|net|Track)\)\s*$/i, '').trim();
+    const extMatch = cleaned.match(/\.(vtt|srt|ass|ssa|ttml)$/i);
+    const extTag = extMatch ? extMatch[1].toUpperCase() : '';
+    const stem = cleaned.replace(/\.(vtt|srt|ass|ssa|ttml)$/i, '');
+    const isUglyHash = !stem || /^[0-9a-f_-]{6,}$/i.test(stem) || /^\d+$/.test(stem);
+
+    const sampleText = track?.cues?.slice(0, 6).map((c) => c.text).join(' ') || '';
+    const detected = track?.lang
+      ? track.lang.slice(0, 2).toLowerCase()
+      : Parser.detectTextLanguage(sampleText);
+    const langLabel = langNames[detected] ? `${langNames[detected]}字幕` : `字幕軌 ${index + 1}`;
+
+    if (isUglyHash) {
+      return extTag ? `${langLabel} · ${extTag}` : langLabel;
+    }
+    return extTag ? `${stem.slice(0, 18)} · ${extTag}` : cleaned.slice(0, 22);
+  }
+
+  function refreshTrackSelector() {
+    if (!ui || !ui.trackSelect) return;
+    clearEl(ui.trackSelect);
+
+    if (tracksMap.size === 0) {
+      const opt = createEl('option', '', domFallbackText ? '畫面字幕（即時偵測）' : '等待字幕軌…');
+      opt.value = '';
+      ui.trackSelect.appendChild(opt);
+      return;
+    }
+
+    let idx = 0;
+    for (const track of tracksMap.values()) {
+      const niceLabel = formatFriendlyTrackLabel(track, idx++);
+      track.displayLabel = niceLabel;
+      const opt = createEl('option', '', `${niceLabel}（${track.cues.length} 句）`);
+      opt.value = track.id;
+      if (track.id === activeTrackId) opt.selected = true;
+      ui.trackSelect.appendChild(opt);
+    }
+  }
+
+  // --- Subtitle Discovery Layers ---
+
+  // Layer 1: Receive MAIN-world intercepted tracks & YouTube caption lists
+  window.addEventListener(EVENT_IN, async (event) => {
+    let msg;
+    try {
+      msg = typeof event.detail === 'string' ? JSON.parse(event.detail) : event.detail;
+    } catch {
+      return;
+    }
+    if (!msg || !msg.kind) return;
+
+    if (msg.kind === 'SUBTITLE_PAYLOAD' && msg.text) {
+      const cues = Parser.parseSubtitles(msg.text, msg.url);
+      if (cues.length) {
+        registerTrack({
+          id: `net:${msg.url || msg.label}`,
+          label: msg.label || '字幕',
+          source: msg.sourceType || 'network',
+          cues
+        });
+      }
+      return;
+    }
+
+    if (msg.kind === 'PROGRAMMATIC_CUES' && Array.isArray(msg.cues) && msg.cues.length) {
+      const cues = msg.cues
+        .map((c) => ({
+          start: Number(c.start) || 0,
+          end: Number(c.end) || (Number(c.start) || 0) + 2.5,
+          text: Parser.cleanCueText(c.text)
+        }))
+        .filter((c) => c.text);
+      if (cues.length) {
+        registerTrack({
+          id: `prog:${msg.label}:${msg.language}`,
+          label: `${msg.label || '播放器字幕'} (Track)`,
+          source: 'programmatic',
+          lang: msg.language || '',
+          cues
+        });
+      }
+      return;
+    }
+
+    if (msg.kind === 'YOUTUBE_TRACKS' && Array.isArray(msg.tracks) && msg.tracks.length) {
+      // Choose best source track: prefer manual (non-asr) track matching sourceLang, or English, or first
+      const preferred = selectBestYouTubeTrack(msg.tracks);
+      if (preferred && preferred.baseUrl) {
+        await fetchAndRegisterYouTubeTrack(preferred, msg.videoId);
+      }
+      // Also pre-register secondary manual tracks if user wants to switch? Load top 1 automatically to stay fast.
+    }
+  });
+
+  function selectBestYouTubeTrack(tracks) {
+    const manual = tracks.filter((t) => t.kind !== 'asr');
+    const pool = manual.length ? manual : tracks;
+    if (settings.sourceLang && settings.sourceLang !== 'auto') {
+      const exact = pool.find((t) => (t.languageCode || '').toLowerCase().startsWith(settings.sourceLang.toLowerCase()));
+      if (exact) return exact;
+    }
+    const nonTarget = pool.find((t) => (t.languageCode || '').toLowerCase() !== (settings.targetLang || '').toLowerCase());
+    return nonTarget || pool[0];
+  }
+
+  async function fetchAndRegisterYouTubeTrack(track, videoId) {
+    try {
+      const u = new URL(track.baseUrl);
+      u.searchParams.set('fmt', 'json3');
+      const resp = await sendRuntimeMessage({ type: 'FETCH_SUBTITLE_URL', url: u.toString() });
+      if (resp?.ok && resp.text) {
+        const cues = Parser.parseSubtitles(resp.text, u.toString());
+        if (cues.length) {
+          registerTrack({
+            id: `yt:${videoId}:${track.languageCode}:${track.kind}`,
+            label: `YouTube ${track.name}`,
+            source: 'youtube',
+            lang: track.languageCode || '',
+            cues
+          });
+        }
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  // Layer 2: Scan HTML5 <video> <track> tags & video.textTracks
+  async function scanVideoTracks(video) {
+    if (!video) return;
+
+    // 2a. <track src="..."> elements
+    const trackEls = video.querySelectorAll('track[src]');
+    for (const el of trackEls) {
+      const src = el.src;
+      if (!src || tracksMap.has(`el:${src}`)) continue;
+      const resp = await sendRuntimeMessage({ type: 'FETCH_SUBTITLE_URL', url: src });
+      if (resp?.ok && resp.text) {
+        const cues = Parser.parseSubtitles(resp.text, src);
+        if (cues.length) {
+          registerTrack({
+            id: `el:${src}`,
+            label: el.label || el.srclang || 'HTML5 字幕',
+            source: 'track-el',
+            lang: el.srclang || '',
+            cues
+          });
+        }
+      }
+    }
+
+    // 2b. Live video.textTracks (including cues injected by HLS.js / Video.js / JWPlayer)
+    if (video.textTracks && video.textTracks.length) {
+      for (let i = 0; i < video.textTracks.length; i++) {
+        const tt = video.textTracks[i];
+        if (tt.kind !== 'subtitles' && tt.kind !== 'captions') continue;
+        attachTextTrackListener(tt, i);
+      }
+    }
+  }
+
+  const attachedTextTracks = new WeakSet();
+  function attachTextTrackListener(tt, index) {
+    if (!tt || attachedTextTracks.has(tt)) return;
+    attachedTextTracks.add(tt);
+
+    if (tt.mode === 'disabled') {
+      try {
+        tt.mode = 'hidden';
+      } catch {
+        // Ignore
+      }
+    }
+
+    const pullCues = () => {
+      if (!tt.cues || !tt.cues.length) return;
+      const cues = [];
+      for (let i = 0; i < tt.cues.length; i++) {
+        const c = tt.cues[i];
+        const text = Parser.cleanCueText(c.text);
+        if (text) {
+          cues.push({ start: c.startTime, end: c.endTime, text });
+        }
+      }
+      if (cues.length) {
+        registerTrack({
+          id: `tt:${index}:${tt.label || tt.language}`,
+          label: tt.label || tt.language || `字幕軌 ${index + 1}`,
+          source: 'textTrack',
+          lang: tt.language || '',
+          cues
+        });
+      }
+    };
+
+    pullCues();
+    tt.addEventListener('cuechange', () => {
+      pullCues();
+      // Fallback for single-active-cue tracks
+      if (!getActiveCues().length && tt.activeCues && tt.activeCues.length) {
+        const liveText = Array.from(tt.activeCues)
+          .map((c) => Parser.cleanCueText(c.text))
+          .filter(Boolean)
+          .join(' ');
+        if (liveText && liveText !== domFallbackText) {
+          domFallbackText = liveText;
+          queueTranslation([liveText]);
+          renderCurrentSubtitle(true);
+        }
+      }
+    });
+  }
+
+  // Layer 3: DOM Subtitle Observer Fallback (for players rendering pure DOM captions)
+  function startDomSubtitleObserver(container) {
+    if (domSubtitleObserver) {
+      domSubtitleObserver.disconnect();
+      domSubtitleObserver = null;
+    }
+    if (!container) return;
+
+    const readDomCaptions = () => {
+      const nodes = container.querySelectorAll(DOM_CAPTION_QUERY);
+      const hasTimedCues = getActiveCues().length > 0;
+
+      if (hasTimedCues) {
+        // Hide custom third-party DOM caption nodes whose text matches the current active cue
+        if (settings.enabled && settings.hideNativeSubtitles) {
+          const activeText = getCurrentOriginalText().toLowerCase();
+          if (activeText && activeText.length >= 4) {
+            for (const node of nodes) {
+              if (!node || node.id === HOST_ID) continue;
+              if (node.closest && node.closest(`#${HOST_ID}`)) continue;
+              const txt = Parser.cleanCueText(node.textContent || '').toLowerCase();
+              if (txt && txt.length >= 4 && txt.length <= 280 && (activeText.includes(txt) || txt.includes(activeText))) {
+                markDetectedNativeCaptionNode(node);
+              }
+            }
+          }
+        }
+        return;
+      }
+
+      const pieces = [];
+      for (const node of nodes) {
+        if (!node || node.id === HOST_ID) continue;
+        if (node.closest && node.closest(`#${HOST_ID}`)) continue;
+        const txt = Parser.cleanCueText(node.textContent || '');
+        if (txt && txt.length <= 280) {
+          markDetectedNativeCaptionNode(node);
+          if (!pieces.includes(txt)) {
+            pieces.push(txt);
+          }
+        }
+      }
+      const combined = pieces.join(' ').trim();
+      if (combined !== domFallbackText) {
+        domFallbackText = combined;
+        if (combined) {
+          queueTranslation([combined]);
+        }
+        syncNativeSubtitleVisibility();
+        renderCurrentSubtitle(true);
+      }
+    };
+
+    domSubtitleObserver = new MutationObserver(() => {
+      readDomCaptions();
+    });
+    domSubtitleObserver.observe(container, {
+      childList: true,
+      subtree: true,
+      characterData: true
+    });
+  }
+
+  // --- Video Discovery & Mounting ---
+
+  function findBestVideo() {
+    const videos = Array.from(document.querySelectorAll('video'));
+    if (!videos.length) return null;
+
+    let best = null;
+    let bestScore = -1;
+    for (const v of videos) {
+      const rect = v.getBoundingClientRect();
+      const area = rect.width * rect.height;
+      if (rect.width < 180 || rect.height < 100) continue;
+      let score = area;
+      if (!v.paused) score += 1e7;
+      if (v.readyState >= 1) score += 1e6;
+      if (score > bestScore) {
+        bestScore = score;
+        best = v;
+      }
+    }
+    return best;
+  }
+
+  function findPlayerContainer(video) {
+    if (!video) return document.body;
+    // Special known player containers first
+    const known = video.closest(
+      '#movie_player, .html5-video-player, .jwplayer, .video-js, .art-video-player, .plyr, .dplayer, .xgplayer, [class*="player" i]'
+    );
+    if (known) return known;
+
+    let parent = video.parentElement;
+    while (parent && parent !== document.body && parent !== document.documentElement) {
+      const style = window.getComputedStyle(parent);
+      const rect = parent.getBoundingClientRect();
+      if (rect.width >= video.getBoundingClientRect().width * 0.9 && style.position !== 'static') {
+        return parent;
+      }
+      parent = parent.parentElement;
+    }
+    return video.parentElement || document.body;
+  }
+
+  function ensureOverlayMounted(video) {
+    if (!video) return;
+
+    const container =
+      document.fullscreenElement ||
+      document.webkitFullscreenElement ||
+      findPlayerContainer(video);
+
+    if (!container) return;
+
+    if (!shadowHost) {
+      shadowHost = document.createElement('div');
+      shadowHost.id = HOST_ID;
+      shadowHost.style.cssText =
+        'position:absolute;inset:0;pointer-events:none;z-index:2147483640;overflow:visible;';
+      shadowRoot = shadowHost.attachShadow({ mode: 'open' });
+      buildShadowUI(shadowRoot);
+    }
+
+    if (shadowHost.parentElement !== container) {
+      const containerStyle = window.getComputedStyle(container);
+      if (container !== document.body && containerStyle.position === 'static') {
+        container.style.position = 'relative';
+      }
+      container.appendChild(shadowHost);
+    }
+
+    startDomSubtitleObserver(container);
+  }
+
+  function bindVideo(video) {
+    if (!video || video === activeVideo) return;
+    activeVideo = video;
+    ensureOverlayMounted(video);
+    scanVideoTracks(video);
+
+    video.addEventListener('timeupdate', onVideoTimeUpdate);
+    video.addEventListener('seeked', () => {
+      lastAutoPausedCueIdx = -1;
+      onVideoTimeUpdate();
+    });
+    video.addEventListener('loadedmetadata', () => {
+      scanVideoTracks(video);
+      ensureOverlayMounted(video);
+    });
+    video.addEventListener('play', () => {
+      if (Date.now() < popoverPauseGuardUntil) {
+        video.pause();
+        return;
+      }
+      if (pausedByPopover) pausedByPopover = false;
+    });
+
+    if (
+      video.textTracks &&
+      typeof video.textTracks.addEventListener === 'function' &&
+      !boundTrackListVideos.has(video)
+    ) {
+      boundTrackListVideos.add(video);
+      video.textTracks.addEventListener('addtrack', () => {
+        scanVideoTracks(video);
+        syncNativeSubtitleVisibility();
+      });
+      video.textTracks.addEventListener('change', () => {
+        scanVideoTracks(video);
+        if (settings.enabled && settings.hideNativeSubtitles) {
+          syncNativeSubtitleVisibility();
+        }
+      });
+    }
+
+    syncNativeSubtitleVisibility();
+    applyOverlaySettings();
+    renderCurrentSubtitle(true);
+  }
+
+  function onVideoTimeUpdate() {
+    if (!activeVideo || !settings.enabled) return;
+
+    // Restore normal playback speed after slow replay finishes
+    if (slowReplayTargetEnd != null && activeVideo.currentTime >= slowReplayTargetEnd) {
+      activeVideo.playbackRate = normalPlaybackRateBeforeSlow || 1;
+      slowReplayTargetEnd = null;
+    }
+
+    const cues = getActiveCues();
+    if (!cues.length) return;
+
+    const currentTime = activeVideo.currentTime;
+    const idx = Parser.findActiveCueIndex(cues, currentTime, offsetSec);
+
+    // Watch Mode: Repeat current cue
+    if (settings.watchMode === 'repeat' && lastCueIndex >= 0 && cues[lastCueIndex]) {
+      const prevCue = cues[lastCueIndex];
+      if (currentTime + offsetSec >= prevCue.end - 0.08 && !activeVideo.paused) {
+        activeVideo.currentTime = Math.max(0, prevCue.start - offsetSec + 0.02);
+        return;
+      }
+    }
+
+    // Watch Mode: Auto-pause at end of each cue
+    if (
+      settings.watchMode === 'auto-pause' &&
+      lastCueIndex >= 0 &&
+      lastCueIndex !== lastAutoPausedCueIdx &&
+      cues[lastCueIndex]
+    ) {
+      const prevCue = cues[lastCueIndex];
+      if (currentTime + offsetSec >= prevCue.end - 0.06 && !activeVideo.paused) {
+        lastAutoPausedCueIdx = lastCueIndex;
+        activeVideo.pause();
+        return;
+      }
+    }
+
+    if (idx !== lastCueIndex) {
+      lastCueIndex = idx;
+      if (idx >= 0) {
+        pretranslateWindow(idx);
+      }
+      renderCurrentSubtitle(false);
+      sendRuntimeMessage({
+        type: 'UPDATE_ACTIVE_CUE',
+        activeIndex: idx,
+        currentTime
+      });
+    }
+  }
+
+  // --- Shadow DOM UI Construction (Safe DOM APIs only) ---
+
+  function buildShadowUI(root) {
+    const style = document.createElement('style');
+    style.textContent = `
+      :host {
+        all: initial;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans TC", "PingFang TC", sans-serif;
+      }
+      * { box-sizing: border-box; }
+
+      .lg-root {
+        position: absolute;
+        left: 50%;
+        bottom: var(--lg-bottom, 8%);
+        transform: translateX(-50%);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        max-width: 88%;
+        width: max-content;
+        pointer-events: none;
+        user-select: text;
+        z-index: 10;
+      }
+      .lg-root.hidden { display: none; }
+
+      .lg-toolbar {
+        pointer-events: auto;
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        padding: 5px 10px;
+        margin-bottom: 7px;
+        border-radius: 999px;
+        background: linear-gradient(155deg, rgba(24, 34, 58, 0.58) 0%, rgba(11, 16, 30, 0.5) 100%);
+        border: 1px solid rgba(255, 255, 255, 0.17);
+        backdrop-filter: blur(22px) saturate(165%);
+        -webkit-backdrop-filter: blur(22px) saturate(165%);
+        color: #f1f5f9;
+        font-size: 12px;
+        opacity: 0;
+        transform: translateY(4px);
+        transition: opacity 0.18s ease, transform 0.18s ease;
+        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+      }
+      .lg-root:hover .lg-toolbar,
+      .lg-toolbar:focus-within,
+      .lg-root.pinned-bar .lg-toolbar {
+        opacity: 1;
+        transform: translateY(0);
+      }
+
+      .lg-drag {
+        cursor: ns-resize;
+        padding: 2px 4px;
+        color: rgba(226, 232, 240, 0.65);
+        font-weight: 700;
+        user-select: none;
+      }
+      .lg-btn {
+        appearance: none;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        background: rgba(255, 255, 255, 0.08);
+        color: #f1f5f9;
+        font-size: 11.5px;
+        font-weight: 500;
+        padding: 3px 9px;
+        border-radius: 999px;
+        cursor: pointer;
+        transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+        white-space: nowrap;
+      }
+      .lg-btn:hover {
+        background: rgba(255, 255, 255, 0.18);
+        border-color: rgba(255, 255, 255, 0.28);
+        color: #fff;
+      }
+      .lg-btn.active {
+        background: rgba(66, 133, 244, 0.34);
+        border-color: rgba(138, 180, 248, 0.62);
+        color: #e8f0fe;
+        font-weight: 600;
+      }
+      .lg-btn.icon-pill {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        height: 25px;
+        padding: 0 9px;
+      }
+      .lg-btn.icon-only {
+        width: 26px;
+        height: 25px;
+        padding: 0;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+
+      /* Micro HUD Feedback Toast */
+      .lg-hud {
+        pointer-events: none;
+        margin-bottom: 8px;
+        padding: 5px 12px;
+        border-radius: 999px;
+        background: linear-gradient(155deg, rgba(20, 28, 48, 0.72) 0%, rgba(10, 15, 28, 0.64) 100%);
+        border: 1px solid rgba(138, 180, 248, 0.3);
+        backdrop-filter: blur(18px) saturate(160%);
+        -webkit-backdrop-filter: blur(18px) saturate(160%);
+        color: #f8fafc;
+        font-size: 12px;
+        font-weight: 600;
+        letter-spacing: 0.01em;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+        opacity: 0;
+        transform: translateY(6px) scale(0.96);
+        transition: opacity 0.18s ease, transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+      }
+      .lg-hud.show {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+      }
+
+      /* Compact Frosted More Menu Drawer */
+      .lg-more-menu {
+        pointer-events: auto;
+        position: absolute;
+        bottom: calc(100% + 10px);
+        left: 50%;
+        transform: translateX(-50%);
+        width: 288px;
+        background: linear-gradient(155deg, rgba(22, 32, 54, 0.72) 0%, rgba(10, 15, 28, 0.64) 100%);
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        border-radius: 16px;
+        padding: 12px 13px;
+        color: #f1f5f9;
+        box-shadow: 0 18px 42px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+        backdrop-filter: blur(24px) saturate(170%);
+        -webkit-backdrop-filter: blur(24px) saturate(170%);
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        z-index: 18;
+        animation: lgPopIn 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+      }
+      .lg-more-menu.hidden { display: none; }
+      .lg-menu-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .lg-menu-label {
+        font-size: 11.5px;
+        color: rgba(203, 213, 225, 0.82);
+        font-weight: 600;
+        white-space: nowrap;
+      }
+      .lg-menu-actions {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+      }
+
+      .lg-select {
+        background: rgba(255, 255, 255, 0.08);
+        color: #f1f5f9;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        border-radius: 999px;
+        font-size: 11.5px;
+        padding: 4px 10px;
+        max-width: 190px;
+        width: 100%;
+        outline: none;
+        cursor: pointer;
+      }
+      .lg-select:focus { border-color: rgba(138, 180, 248, 0.65); }
+      .lg-select option { background: #0f172a; color: #f8fafc; }
+      .lg-offset-badge {
+        font-variant-numeric: tabular-nums;
+        font-size: 11.5px;
+        font-weight: 600;
+        color: #e2e8f0;
+        min-width: 40px;
+        text-align: center;
+      }
+
+      .lg-sub-box {
+        pointer-events: auto;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 4px;
+        min-width: min(148px, 60vw);
+        padding: 10px 20px;
+        border-radius: 16px;
+        text-align: center;
+        line-height: 1.42;
+        transition: filter 0.2s ease, opacity 0.2s ease;
+      }
+      .lg-sub-box.empty { display: none; }
+
+      /* Themes */
+      .lg-root[data-theme="classic"] .lg-sub-box {
+        background: linear-gradient(155deg, rgba(22, 32, 54, 0.56) 0%, rgba(10, 15, 28, 0.48) 100%);
+        backdrop-filter: blur(22px) saturate(165%);
+        -webkit-backdrop-filter: blur(22px) saturate(165%);
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.15);
+      }
+      .lg-root[data-theme="classic"] .lg-orig { color: #ffffff; text-shadow: 0 1px 4px rgba(0, 0, 0, 0.45); }
+      .lg-root[data-theme="classic"] .lg-trans { color: #bae6fd; text-shadow: 0 1px 4px rgba(0, 0, 0, 0.45); }
+
+      .lg-root[data-theme="cinema"] .lg-sub-box {
+        background: transparent;
+        text-shadow: 0 2px 6px rgba(0,0,0,0.95), 0 0 14px rgba(0,0,0,0.85);
+      }
+      .lg-root[data-theme="cinema"] .lg-orig { color: #ffffff; font-weight: 600; }
+      .lg-root[data-theme="cinema"] .lg-trans { color: #fde68a; font-weight: 500; }
+
+      /* 暖夜 (Warm Amber Frosted Glass — gentle on eyes for late-night viewing) */
+      .lg-root[data-theme="amber"] .lg-sub-box {
+        background: linear-gradient(155deg, rgba(34, 27, 22, 0.62) 0%, rgba(18, 14, 11, 0.54) 100%);
+        backdrop-filter: blur(22px) saturate(145%);
+        -webkit-backdrop-filter: blur(22px) saturate(145%);
+        border: 1px solid rgba(251, 191, 36, 0.22);
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(254, 243, 199, 0.14);
+      }
+      .lg-root[data-theme="amber"] .lg-orig { color: #fef3c7; text-shadow: 0 1px 4px rgba(0, 0, 0, 0.5); }
+      .lg-root[data-theme="amber"] .lg-trans { color: #fdba74; text-shadow: 0 1px 4px rgba(0, 0, 0, 0.5); }
+
+      /* 自訂 (User-customized frosted glass & colors) */
+      .lg-root[data-theme="custom"] .lg-sub-box {
+        background: var(--lg-custom-bg, rgba(15, 23, 42, 0.52));
+        backdrop-filter: blur(var(--lg-custom-blur, 20px)) saturate(155%);
+        -webkit-backdrop-filter: blur(var(--lg-custom-blur, 20px)) saturate(155%);
+        border: 1px solid var(--lg-custom-border, rgba(255, 255, 255, 0.16));
+        box-shadow: var(--lg-custom-shadow, 0 12px 32px rgba(0, 0, 0, 0.36));
+      }
+      .lg-root[data-theme="custom"] .lg-orig {
+        color: var(--lg-custom-orig, #ffffff);
+        text-shadow: 0 1px 5px rgba(0, 0, 0, 0.65);
+      }
+      .lg-root[data-theme="custom"] .lg-trans {
+        color: var(--lg-custom-trans, #bae6fd);
+        text-shadow: 0 1px 5px rgba(0, 0, 0, 0.65);
+      }
+
+      /* Listening blind mode */
+      .lg-root[data-mode="listening"] .lg-sub-box .lg-orig,
+      .lg-root[data-mode="listening"] .lg-sub-box .lg-trans {
+        filter: blur(8px);
+        opacity: 0.28;
+      }
+      .lg-root[data-mode="listening"] .lg-sub-box:hover .lg-orig,
+      .lg-root[data-mode="listening"] .lg-sub-box:hover .lg-trans {
+        filter: none;
+        opacity: 1;
+      }
+
+      .lg-orig {
+        width: 100%;
+        text-align: center;
+        font-size: var(--lg-font-size, 22px);
+        letter-spacing: 0.01em;
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        align-items: baseline;
+      }
+      .lg-trans {
+        width: 100%;
+        text-align: center;
+        font-size: calc(var(--lg-font-size, 22px) * var(--lg-trans-scale, 0.82));
+        opacity: 0.96;
+        font-feature-settings: normal;
+      }
+      .lg-trans.hidden { display: none; }
+
+      .lg-word {
+        appearance: none;
+        background: transparent;
+        border: none;
+        color: inherit;
+        font: inherit;
+        padding: 0 2px;
+        margin: 0 -2px;
+        border-radius: 5px;
+        cursor: pointer;
+        transition: background 0.12s ease, color 0.12s ease;
+        line-height: inherit;
+      }
+      .lg-word:hover,
+      .lg-word:focus-visible {
+        background: rgba(66, 133, 244, 0.36);
+        color: #ffffff;
+        outline: none;
+      }
+      .lg-word.saved {
+        text-decoration: underline;
+        text-decoration-color: #34a853;
+        text-decoration-thickness: 2px;
+        text-underline-offset: 4px;
+      }
+      .lg-punct {
+        white-space: pre-wrap;
+      }
+
+      @keyframes lgPopIn {
+        from {
+          opacity: 0;
+          transform: translateX(-50%) translateY(8px) scale(0.97);
+        }
+        to {
+          opacity: 1;
+          transform: translateX(-50%) translateY(0) scale(1);
+        }
+      }
+
+      @keyframes lgShimmer {
+        0% { background-position: -220% 0; }
+        100% { background-position: 220% 0; }
+      }
+
+      /* Floating Lookup & Grammar Popover — Unified Frosted Glass */
+      .lg-popover {
+        pointer-events: auto;
+        position: absolute;
+        bottom: calc(100% + 12px);
+        left: 50%;
+        transform: translateX(-50%);
+        width: min(420px, 88vw);
+        max-height: 56vh;
+        overflow-y: auto;
+        background: linear-gradient(155deg, rgba(22, 32, 54, 0.66) 0%, rgba(10, 15, 28, 0.58) 100%);
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        border-radius: 18px;
+        padding: 15px 17px;
+        color: #f8fafc;
+        box-shadow: 0 18px 46px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+        backdrop-filter: blur(24px) saturate(170%);
+        -webkit-backdrop-filter: blur(24px) saturate(170%);
+        text-align: left;
+        z-index: 20;
+        scrollbar-width: thin;
+        scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+        animation: lgPopIn 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+      }
+      .lg-popover.hidden { display: none; }
+
+      .lg-pop-header {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 10px;
+        margin-bottom: 9px;
+      }
+      .lg-pop-word-wrap {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+        min-width: 0;
+        flex: 1;
+      }
+      .lg-pop-word {
+        font-size: 19px;
+        font-weight: 700;
+        color: #ffffff;
+        letter-spacing: 0.01em;
+        text-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+      }
+      .lg-pop-phonetic {
+        font-size: 12.5px;
+        color: rgba(226, 232, 240, 0.72);
+      }
+      .lg-badge {
+        font-size: 10.5px;
+        font-weight: 600;
+        padding: 2px 7px;
+        border-radius: 999px;
+        background: rgba(66, 133, 244, 0.22);
+        border: 1px solid rgba(138, 180, 248, 0.34);
+        color: #d2e3fc;
+        white-space: nowrap;
+      }
+      .lg-badge-ai {
+        background: rgba(52, 168, 83, 0.2);
+        border: 1px solid rgba(129, 201, 149, 0.34);
+        color: #ceead6;
+      }
+      .lg-pop-actions {
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        flex-shrink: 0;
+      }
+      .lg-icon-btn {
+        appearance: none;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        height: 27px;
+        padding: 0 9px;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        background: rgba(255, 255, 255, 0.08);
+        color: #f1f5f9;
+        border-radius: 999px;
+        font-size: 11.5px;
+        font-weight: 500;
+        line-height: 1;
+        white-space: nowrap;
+        flex-shrink: 0;
+        cursor: pointer;
+        transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+      }
+      .lg-icon-btn:hover {
+        background: rgba(255, 255, 255, 0.18);
+        border-color: rgba(255, 255, 255, 0.3);
+        color: #ffffff;
+      }
+      .lg-icon-btn.icon-only {
+        width: 27px;
+        padding: 0;
+      }
+      .lg-icon-btn.save-btn {
+        background: rgba(66, 133, 244, 0.24);
+        border-color: rgba(138, 180, 248, 0.42);
+        color: #e8f0fe;
+        font-weight: 600;
+      }
+      .lg-icon-btn.save-btn:hover {
+        background: rgba(66, 133, 244, 0.36);
+        border-color: rgba(138, 180, 248, 0.62);
+      }
+      .lg-icon-btn.save-btn.is-saved {
+        background: rgba(52, 168, 83, 0.22);
+        border-color: rgba(129, 201, 149, 0.45);
+        color: #ceead6;
+      }
+      .lg-icon-btn.save-btn.is-saved:hover {
+        background: rgba(52, 168, 83, 0.32);
+      }
+
+      .lg-pop-meaning {
+        font-size: 15.5px;
+        font-weight: 600;
+        color: #a8c7fa;
+        margin-bottom: 6px;
+        line-height: 1.45;
+        text-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+      }
+      .lg-pop-note {
+        font-size: 12.5px;
+        color: rgba(241, 245, 249, 0.86);
+        margin-bottom: 9px;
+        line-height: 1.52;
+      }
+      .lg-pop-section-title {
+        font-size: 11px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: rgba(203, 213, 225, 0.72);
+        margin: 10px 0 6px;
+      }
+      .lg-dict-list {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      .lg-dict-item {
+        font-size: 12.5px;
+        color: rgba(248, 250, 252, 0.92);
+        line-height: 1.48;
+      }
+      .lg-pos-tag {
+        display: inline-block;
+        font-size: 11px;
+        color: #fbbc04;
+        margin-right: 6px;
+        font-weight: 600;
+      }
+      .lg-grammar-block {
+        background: rgba(255, 255, 255, 0.07);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 12px;
+        padding: 9px 11px;
+        margin-bottom: 7px;
+      }
+      .lg-grammar-head {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-bottom: 4px;
+        font-weight: 700;
+        font-size: 13px;
+        color: #fff;
+      }
+      .lg-word-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-bottom: 8px;
+      }
+      .lg-chip {
+        background: rgba(255, 255, 255, 0.09);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 999px;
+        padding: 3px 9px;
+        font-size: 12px;
+        color: #f1f5f9;
+      }
+      .lg-chip-sub {
+        color: rgba(203, 213, 225, 0.78);
+        font-size: 11px;
+        margin-left: 4px;
+      }
+      /* Frosted Shimmer Skeleton Loader */
+      .lg-skeleton-wrap {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding: 6px 0 4px;
+      }
+      .lg-skel {
+        height: 12px;
+        border-radius: 999px;
+        background: linear-gradient(90deg, rgba(255, 255, 255, 0.07) 25%, rgba(255, 255, 255, 0.2) 50%, rgba(255, 255, 255, 0.07) 75%);
+        background-size: 220% 100%;
+        animation: lgShimmer 1.3s ease-in-out infinite;
+      }
+      .lg-skel.lg { height: 16px; width: 68%; }
+      .lg-skel.md { width: 92%; }
+      .lg-skel.sm { width: 54%; }
+      .lg-hidden-input { display: none; }
+    `;
+    root.appendChild(style);
+
+    const container = createEl('div', 'lg-root');
+    container.dataset.theme = settings.theme;
+    container.dataset.mode = settings.watchMode;
+
+    // Micro HUD feedback pill
+    const hudPill = createEl('div', 'lg-hud');
+    container.appendChild(hudPill);
+
+    // Popover
+    const popover = createEl('div', 'lg-popover hidden');
+    container.appendChild(popover);
+
+    // Frosted "More" settings drawer (holds track selector, import, timing offset, export)
+    const moreMenu = createEl('div', 'lg-more-menu hidden');
+
+    const trackRow = createEl('div', 'lg-menu-row');
+    trackRow.appendChild(createEl('span', 'lg-menu-label', '字幕軌'));
+    const trackSelect = createEl('select', 'lg-select');
+    trackSelect.title = '切換偵測到的字幕軌';
+    trackSelect.addEventListener('change', () => {
+      if (trackSelect.value && tracksMap.has(trackSelect.value)) {
+        activeTrackId = trackSelect.value;
+        lastCueIndex = -1;
+        domFallbackText = '';
+        pretranslateWindow(0);
+        renderCurrentSubtitle(true);
+        scheduleTranscriptSync();
+        showHudToast(`已切換：${getActiveTrack()?.displayLabel || '字幕軌'}`);
+      }
+    });
+    trackRow.appendChild(trackSelect);
+
+    const offsetRow = createEl('div', 'lg-menu-row');
+    offsetRow.appendChild(createEl('span', 'lg-menu-label', '時間軸同步'));
+    const offsetControls = createEl('div', 'lg-menu-actions');
+
+    const offsetMinus = createEl('button', 'lg-btn', '-0.5s');
+    offsetMinus.type = 'button';
+    offsetMinus.title = '字幕提早 0.5 秒';
+    offsetMinus.addEventListener('click', () => adjustOffset(-0.5));
+
+    const offsetBadge = createEl('span', 'lg-offset-badge', '0.0s');
+    offsetBadge.title = '點擊重設時間軸偏移';
+    offsetBadge.style.cursor = 'pointer';
+    offsetBadge.addEventListener('click', () => {
+      offsetSec = 0;
+      offsetBadge.textContent = '0.0s';
+      onVideoTimeUpdate();
+      showHudToast('時間軸已重設 0.0s');
+    });
+
+    const offsetPlus = createEl('button', 'lg-btn', '+0.5s');
+    offsetPlus.type = 'button';
+    offsetPlus.title = '字幕延後 0.5 秒';
+    offsetPlus.addEventListener('click', () => adjustOffset(0.5));
+
+    offsetControls.append(offsetMinus, offsetBadge, offsetPlus);
+    offsetRow.appendChild(offsetControls);
+
+    const fileRow = createEl('div', 'lg-menu-row');
+    fileRow.appendChild(createEl('span', 'lg-menu-label', '字幕檔案'));
+    const fileActions = createEl('div', 'lg-menu-actions');
+
+    const uploadInput = createEl('input', 'lg-hidden-input');
+    uploadInput.type = 'file';
+    uploadInput.accept = '.vtt,.srt,.ass,.ssa,.txt';
+    uploadInput.addEventListener('change', async () => {
+      const file = uploadInput.files?.[0];
+      if (!file) return;
+      const text = await file.text();
+      const cues = Parser.parseSubtitles(text, file.name);
+      if (cues.length) {
+        registerTrack({
+          id: 'upload',
+          label: file.name.slice(0, 20),
+          source: 'upload',
+          cues
+        });
+        showHudToast(`已匯入 ${cues.length} 句字幕`);
+      }
+      uploadInput.value = '';
+    });
+
+    const uploadBtn = createEl('button', 'lg-btn icon-pill');
+    uploadBtn.type = 'button';
+    uploadBtn.title = '手動載入本機 .srt / .vtt 字幕檔';
+    uploadBtn.append(createSvgIcon('upload', 12), document.createTextNode('匯入'));
+    uploadBtn.addEventListener('click', () => uploadInput.click());
+
+    const exportSrtBtn = createEl('button', 'lg-btn icon-pill');
+    exportSrtBtn.type = 'button';
+    exportSrtBtn.title = '下載雙語字幕 (.srt)';
+    exportSrtBtn.append(createSvgIcon('download', 12), document.createTextNode('SRT'));
+    exportSrtBtn.addEventListener('click', () => {
+      downloadBilingualSubtitle('srt');
+      showHudToast('已下載雙語 SRT');
+    });
+
+    const exportVttBtn = createEl('button', 'lg-btn', 'VTT');
+    exportVttBtn.type = 'button';
+    exportVttBtn.title = '下載雙語字幕 (.vtt)';
+    exportVttBtn.addEventListener('click', () => {
+      downloadBilingualSubtitle('vtt');
+      showHudToast('已下載雙語 VTT');
+    });
+
+    fileActions.append(uploadBtn, uploadInput, exportSrtBtn, exportVttBtn);
+    fileRow.appendChild(fileActions);
+
+    moreMenu.append(trackRow, offsetRow, fileRow);
+    container.appendChild(moreMenu);
+
+    // Sleek compact 6-control hover toolbar
+    const toolbar = createEl('div', 'lg-toolbar');
+
+    const dragHandle = createEl('span', 'lg-drag');
+    dragHandle.title = '上下拖曳字幕位置（按兩下重設）';
+    dragHandle.appendChild(createSvgIcon('grip', 13));
+
+    const modeBtn = createEl('button', 'lg-btn icon-pill', '一般');
+    modeBtn.type = 'button';
+    modeBtn.title = '切換觀看模式：一般 / 每句暫停 / 單句循環 / 聽力盲聽';
+    modeBtn.addEventListener('click', () => {
+      const order = ['normal', 'auto-pause', 'repeat', 'listening'];
+      const labels = {
+        normal: '一般模式',
+        'auto-pause': '每句暫停模式',
+        repeat: '單句循環模式',
+        listening: '聽力盲聽模式'
+      };
+      const next = order[(order.indexOf(settings.watchMode) + 1) % order.length];
+      settings.watchMode = next;
+      sendRuntimeMessage({ type: 'UPDATE_SETTINGS', payload: { watchMode: next } });
+      applyOverlaySettings();
+      showHudToast(labels[next]);
+    });
+
+    const grammarBtn = createEl('button', 'lg-btn icon-pill');
+    grammarBtn.type = 'button';
+    grammarBtn.title = '解析目前這一句台詞的文法結構';
+    grammarBtn.append(createSvgIcon('sparkles', 12), document.createTextNode('文法'));
+    grammarBtn.addEventListener('click', () => {
+      moreMenu.classList.add('hidden');
+      moreBtn.classList.remove('active');
+      const text = getCurrentOriginalText();
+      if (text) openGrammarPopover(text);
+    });
+
+    const transToggleBtn = createEl('button', 'lg-btn icon-pill active', '譯');
+    transToggleBtn.type = 'button';
+    transToggleBtn.title = '顯示或隱藏翻譯 (快捷鍵 E)';
+    transToggleBtn.addEventListener('click', () => {
+      settings.showTranslation = !settings.showTranslation;
+      sendRuntimeMessage({
+        type: 'UPDATE_SETTINGS',
+        payload: { showTranslation: settings.showTranslation }
+      });
+      applyOverlaySettings();
+      showHudToast(settings.showTranslation ? '已顯示雙語翻譯' : '已隱藏翻譯');
+      if (settings.showTranslation) pretranslateWindow(Math.max(0, lastCueIndex));
+    });
+
+    const webFsBtn = createEl('button', 'lg-btn icon-only');
+    webFsBtn.type = 'button';
+    webFsBtn.title = '放大至全視窗（非全螢幕，按 Esc 縮回）';
+    webFsBtn.setAttribute('aria-label', '放大至全視窗');
+    webFsBtn.appendChild(createSvgIcon('expand', 13));
+    webFsBtn.addEventListener('click', () => {
+      toggleWebFullscreen();
+    });
+
+    const moreBtn = createEl('button', 'lg-btn icon-only');
+    moreBtn.type = 'button';
+    moreBtn.title = '字幕軌、時間軸與匯入匯出';
+    moreBtn.setAttribute('aria-label', '更多字幕工具');
+    moreBtn.appendChild(createSvgIcon('settings', 13));
+    moreBtn.addEventListener('click', () => {
+      const opening = moreMenu.classList.contains('hidden');
+      if (opening && !popover.classList.contains('hidden')) {
+        closePopover();
+      }
+      moreMenu.classList.toggle('hidden', !opening);
+      moreBtn.classList.toggle('active', opening);
+      container.classList.toggle('pinned-bar', opening);
+    });
+
+    toolbar.append(dragHandle, modeBtn, grammarBtn, transToggleBtn, webFsBtn, moreBtn);
+    container.appendChild(toolbar);
+
+    // Subtitle box
+    const subBox = createEl('div', 'lg-sub-box empty');
+    const origLine = createEl('div', 'lg-orig');
+    const transLine = createEl('div', 'lg-trans');
+    subBox.append(origLine, transLine);
+    container.appendChild(subBox);
+
+    // Drag vertical positioning
+    let dragging = false;
+    let startY = 0;
+    let startPct = bottomOffsetPct;
+    dragHandle.addEventListener('pointerdown', (e) => {
+      dragging = true;
+      startY = e.clientY;
+      startPct = bottomOffsetPct;
+      dragHandle.setPointerCapture(e.pointerId);
+      e.preventDefault();
+    });
+    dragHandle.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      const parentH = shadowHost?.getBoundingClientRect().height || window.innerHeight || 600;
+      const deltaPct = ((startY - e.clientY) / parentH) * 100;
+      bottomOffsetPct = Math.max(2, Math.min(82, startPct + deltaPct));
+      container.style.setProperty('--lg-bottom', `${bottomOffsetPct.toFixed(1)}%`);
+    });
+    dragHandle.addEventListener('pointerup', (e) => {
+      dragging = false;
+      try {
+        dragHandle.releasePointerCapture(e.pointerId);
+      } catch {
+        // Ignore
+      }
+    });
+    dragHandle.addEventListener('dblclick', () => {
+      bottomOffsetPct = 8;
+      container.style.setProperty('--lg-bottom', '8%');
+      showHudToast('字幕位置已重設');
+    });
+
+    // Phrase drag selection lookup inside original subtitle line
+    origLine.addEventListener('mouseup', () => {
+      const sel = root.getSelection ? root.getSelection() : window.getSelection();
+      const phrase = sel ? String(sel.toString() || '').trim() : '';
+      if (phrase && phrase.includes(' ') && phrase.length <= 90) {
+        openWordPopover(phrase, getCurrentOriginalText());
+      }
+    });
+
+    // Isolate overlay pointer/click events so host video players never toggle play/pause or fullscreen on subtitle clicks
+    const stopPlayerBubble = (e) => {
+      e.stopPropagation();
+    };
+    for (const surface of [subBox, toolbar, popover, moreMenu]) {
+      for (const evtName of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'dblclick']) {
+        surface.addEventListener(evtName, stopPlayerBubble);
+      }
+    }
+
+    // Click outside popover or moreMenu closes them
+    document.addEventListener('mousedown', (e) => {
+      const path = e.composedPath ? e.composedPath() : [];
+      if (!popover.classList.contains('hidden')) {
+        if (!path.includes(popover) && !path.includes(subBox) && !path.includes(toolbar)) {
+          closePopover();
+        }
+      }
+      if (!moreMenu.classList.contains('hidden')) {
+        if (!path.includes(moreMenu) && !path.includes(toolbar)) {
+          moreMenu.classList.add('hidden');
+          moreBtn.classList.remove('active');
+          if (popover.classList.contains('hidden')) {
+            container.classList.remove('pinned-bar');
+          }
+        }
+      }
+    });
+
+    root.appendChild(container);
+    ui = {
+      container,
+      hudPill,
+      popover,
+      moreMenu,
+      moreBtn,
+      toolbar,
+      trackSelect,
+      modeBtn,
+      offsetBadge,
+      transToggleBtn,
+      webFsBtn,
+      subBox,
+      origLine,
+      transLine
+    };
+  }
+
+  // --- Unified 1.75px Lucide-Style SVG Icons, Skeletons & HUD Toast ---
+
+  function createSvgIcon(name, size = 14) {
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('width', String(size));
+    svg.setAttribute('height', String(size));
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+
+    const defs = {
+      grip: [
+        ['circle', { cx: '9', cy: '6', r: '1.2', fill: 'currentColor' }],
+        ['circle', { cx: '15', cy: '6', r: '1.2', fill: 'currentColor' }],
+        ['circle', { cx: '9', cy: '12', r: '1.2', fill: 'currentColor' }],
+        ['circle', { cx: '15', cy: '12', r: '1.2', fill: 'currentColor' }],
+        ['circle', { cx: '9', cy: '18', r: '1.2', fill: 'currentColor' }],
+        ['circle', { cx: '15', cy: '18', r: '1.2', fill: 'currentColor' }]
+      ],
+      volume: [
+        ['polygon', { points: '11 5 6 9 2 9 2 15 6 15 11 19 11 5' }],
+        ['path', { d: 'M15.54 8.46a5 5 0 0 1 0 7.07' }],
+        ['path', { d: 'M19.07 4.93a10 10 0 0 1 0 14.14' }]
+      ],
+      close: [
+        ['path', { d: 'M18 6 6 18' }],
+        ['path', { d: 'm6 6 12 12' }]
+      ],
+      sparkles: [
+        ['path', { d: 'M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z' }],
+        ['path', { d: 'M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z' }]
+      ],
+      settings: [
+        ['circle', { cx: '12', cy: '12', r: '3' }],
+        ['path', { d: 'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z' }]
+      ],
+      upload: [
+        ['path', { d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4' }],
+        ['polyline', { points: '17 8 12 3 7 8' }],
+        ['line', { x1: '12', y1: '3', x2: '12', y2: '15' }]
+      ],
+      download: [
+        ['path', { d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4' }],
+        ['polyline', { points: '7 10 12 15 17 10' }],
+        ['line', { x1: '12', y1: '15', x2: '12', y2: '3' }]
+      ],
+      bookmarkPlus: [
+        ['path', { d: 'M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z' }],
+        ['line', { x1: '12', y1: '7', x2: '12', y2: '13' }],
+        ['line', { x1: '9', y1: '10', x2: '15', y2: '10' }]
+      ],
+      bookmarkCheck: [
+        ['path', { d: 'M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z' }],
+        ['polyline', { points: '9 10 11 12 15 8' }]
+      ],
+      expand: [
+        ['path', { d: 'M15 3h6v6' }],
+        ['path', { d: 'M9 21H3v-6' }],
+        ['path', { d: 'M21 3l-7 7' }],
+        ['path', { d: 'M3 21l7-7' }]
+      ],
+      collapse: [
+        ['path', { d: 'M4 14h6v6' }],
+        ['path', { d: 'M20 10h-6V4' }],
+        ['path', { d: 'M10 14l-7 7' }],
+        ['path', { d: 'M14 10l7-7' }]
+      ]
+    };
+
+    for (const [tag, attrs] of defs[name] || []) {
+      const node = document.createElementNS(NS, tag);
+      for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+      svg.appendChild(node);
+    }
+    return svg;
+  }
+
+  function createSkeletonLoader() {
+    const wrap = createEl('div', 'lg-skeleton-wrap');
+    wrap.append(
+      createEl('div', 'lg-skel lg'),
+      createEl('div', 'lg-skel md'),
+      createEl('div', 'lg-skel sm')
+    );
+    return wrap;
+  }
+
+  let hudTimer = null;
+  function showHudToast(text) {
+    if (!ui?.hudPill || !text) return;
+    ui.hudPill.textContent = text;
+    ui.hudPill.classList.add('show');
+    clearTimeout(hudTimer);
+    hudTimer = setTimeout(() => {
+      if (ui?.hudPill) ui.hudPill.classList.remove('show');
+    }, 1050);
+  }
+
+  // --- Web Fullscreen (Full Viewport / Non-OS Fullscreen) ---
+
+  function updateWebFsButtonUI() {
+    if (!ui?.webFsBtn) return;
+    clearEl(ui.webFsBtn);
+    ui.webFsBtn.appendChild(createSvgIcon(isWebFullscreen ? 'collapse' : 'expand', 13));
+    ui.webFsBtn.classList.toggle('active', isWebFullscreen);
+    ui.webFsBtn.title = isWebFullscreen
+      ? '縮回原本大小（Esc）'
+      : '放大至全視窗（非全螢幕，按 Esc 縮回）';
+    ui.webFsBtn.setAttribute('aria-label', isWebFullscreen ? '縮回原本大小' : '放大至全視窗');
+  }
+
+  const savedWebFsStyles = new Map();
+
+  function saveInlineStyle(el) {
+    if (!el || savedWebFsStyles.has(el)) return;
+    savedWebFsStyles.set(el, el.hasAttribute('style') ? el.getAttribute('style') : null);
+  }
+
+  function restoreAllInlineStyles() {
+    for (const [el, orig] of savedWebFsStyles.entries()) {
+      try {
+        if (!el || !el.isConnected) continue;
+        if (orig === null) {
+          el.removeAttribute('style');
+        } else {
+          el.setAttribute('style', orig);
+        }
+      } catch {
+        // Ignore
+      }
+    }
+    savedWebFsStyles.clear();
+  }
+
+  function ensureWebFsStyle() {
+    if (document.getElementById(WEB_FS_STYLE_ID)) return;
+    const styleEl = document.createElement('style');
+    styleEl.id = WEB_FS_STYLE_ID;
+    styleEl.textContent = `
+      html.cuetap-webfs-lock,
+      body.cuetap-webfs-lock {
+        overflow: hidden !important;
+      }
+      .cuetap-webfs-ancestor {
+        transform: none !important;
+        filter: none !important;
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+        perspective: none !important;
+        contain: none !important;
+        will-change: auto !important;
+        clip-path: none !important;
+        overflow: visible !important;
+        z-index: 2147483640 !important;
+      }
+      .cuetap-webfs-target {
+        position: fixed !important;
+        inset: 0 !important;
+        top: 0 !important;
+        left: 0 !important;
+        right: 0 !important;
+        bottom: 0 !important;
+        width: 100vw !important;
+        height: 100vh !important;
+        max-width: 100vw !important;
+        max-height: 100vh !important;
+        min-width: 100vw !important;
+        min-height: 100vh !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        border: none !important;
+        border-radius: 0 !important;
+        transform: none !important;
+        z-index: 2147483645 !important;
+        background: #000 !important;
+      }
+      .cuetap-webfs-target video {
+        width: 100% !important;
+        height: 100% !important;
+        max-width: 100% !important;
+        max-height: 100% !important;
+        object-fit: contain !important;
+      }
+    `;
+    (document.head || document.documentElement).appendChild(styleEl);
+  }
+
+  function clearWebFullscreenInDocument() {
+    document.documentElement.classList.remove('cuetap-webfs-lock');
+    if (document.body) document.body.classList.remove('cuetap-webfs-lock');
+    document.querySelectorAll('.cuetap-webfs-target').forEach((el) => {
+      el.classList.remove('cuetap-webfs-target');
+    });
+    document.querySelectorAll('.cuetap-webfs-ancestor').forEach((el) => {
+      el.classList.remove('cuetap-webfs-ancestor');
+    });
+    restoreAllInlineStyles();
+    const styleEl = document.getElementById(WEB_FS_STYLE_ID);
+    if (styleEl) styleEl.remove();
+    webFsTargetEl = null;
+    window.dispatchEvent(new Event('resize'));
+  }
+
+  function applyWebFullscreenToElement(targetEl) {
+    if (!targetEl) return;
+    clearWebFullscreenInDocument();
+    ensureWebFsStyle();
+    webFsTargetEl = targetEl;
+    document.documentElement.classList.add('cuetap-webfs-lock');
+    if (document.body) document.body.classList.add('cuetap-webfs-lock');
+
+    // Override inline !important styles directly on targetEl so fixed dimensions cannot block expansion
+    saveInlineStyle(targetEl);
+    targetEl.classList.add('cuetap-webfs-target');
+    const targetProps = {
+      position: 'fixed',
+      inset: '0',
+      top: '0',
+      left: '0',
+      right: '0',
+      bottom: '0',
+      width: '100vw',
+      height: '100vh',
+      'max-width': '100vw',
+      'max-height': '100vh',
+      'min-width': '100vw',
+      'min-height': '100vh',
+      margin: '0',
+      padding: '0',
+      border: 'none',
+      'border-radius': '0',
+      transform: 'none',
+      'z-index': '2147483646',
+      background: '#000'
+    };
+    for (const [k, v] of Object.entries(targetProps)) {
+      targetEl.style.setProperty(k, v, 'important');
+    }
+
+    // Neutralize any ancestor containing blocks (transform/filter/contain/will-change/overflow)
+    let parent = targetEl.parentElement;
+    while (parent && parent !== document.documentElement) {
+      if (parent !== document.body) {
+        saveInlineStyle(parent);
+        parent.classList.add('cuetap-webfs-ancestor');
+        parent.style.setProperty('transform', 'none', 'important');
+        parent.style.setProperty('filter', 'none', 'important');
+        parent.style.setProperty('backdrop-filter', 'none', 'important');
+        parent.style.setProperty('perspective', 'none', 'important');
+        parent.style.setProperty('contain', 'none', 'important');
+        parent.style.setProperty('will-change', 'auto', 'important');
+        parent.style.setProperty('clip-path', 'none', 'important');
+        parent.style.setProperty('overflow', 'visible', 'important');
+        parent.style.setProperty('z-index', '2147483640', 'important');
+      }
+      parent = parent.parentElement;
+    }
+    window.dispatchEvent(new Event('resize'));
+  }
+
+  function findIframeByWindow(sourceWin) {
+    if (!sourceWin) return null;
+    const iframes = Array.from(document.querySelectorAll('iframe'));
+    for (const f of iframes) {
+      try {
+        if (f.contentWindow === sourceWin) return f;
+      } catch {
+        // Ignore
+      }
+    }
+    return null;
+  }
+
+  // Exact multi-level cross-origin iframe ancestor chain propagation via e.source matching
+  window.addEventListener('message', (e) => {
+    const data = e.data;
+    if (!data || data.__cuetap_webfs__ !== true || typeof data.active !== 'boolean') return;
+
+    const childIframe = findIframeByWindow(e.source);
+    if (!childIframe) return;
+
+    const next = data.active;
+    isWebFullscreen = next;
+    if (next) {
+      applyWebFullscreenToElement(childIframe);
+    } else {
+      clearWebFullscreenInDocument();
+    }
+
+    // Continue bubbling up if this frame itself is nested inside another parent frame
+    if (window !== window.top && window.parent) {
+      try {
+        window.parent.postMessage({ __cuetap_webfs__: true, active: next }, '*');
+      } catch {
+        // Ignore
+      }
+    }
+  });
+
+  function toggleWebFullscreen(forceState) {
+    const next = typeof forceState === 'boolean' ? forceState : !isWebFullscreen;
+    isWebFullscreen = next;
+    updateWebFsButtonUI();
+
+    if (next && activeVideo) {
+      applyWebFullscreenToElement(findPlayerContainer(activeVideo));
+      ensureOverlayMounted(activeVideo);
+    } else {
+      clearWebFullscreenInDocument();
+      if (activeVideo) ensureOverlayMounted(activeVideo);
+    }
+
+    if (window !== window.top && window.parent) {
+      try {
+        window.parent.postMessage({ __cuetap_webfs__: true, active: next }, '*');
+      } catch {
+        // Ignore
+      }
+    }
+    showHudToast(next ? '全視窗模式（按 Esc 縮回）' : '已縮回原視窗');
+  }
+
+  function adjustOffset(delta) {
+    offsetSec = Math.round((offsetSec + delta) * 10) / 10;
+    const formatted = `${offsetSec >= 0 ? '+' : ''}${offsetSec.toFixed(1)}s`;
+    if (ui?.offsetBadge) {
+      ui.offsetBadge.textContent = formatted;
+    }
+    onVideoTimeUpdate();
+    showHudToast(`時間軸偏移 ${formatted}`);
+  }
+
+  function hexToRgb(hex) {
+    const clean = String(hex || '#0f172a').replace('#', '').trim();
+    const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
+    const num = parseInt(full, 16);
+    if (!Number.isFinite(num)) return { r: 15, g: 23, b: 42 };
+    return { r: (num >> 16) & 255, g: (num >> 8) & 255, b: num & 255 };
+  }
+
+  function applyOverlaySettings() {
+    if (!ui) return;
+    ui.container.classList.toggle('hidden', !settings.enabled);
+    const rawTheme = settings.theme || 'classic';
+    const resolvedTheme = rawTheme === 'comic' || rawTheme === 'high-contrast' ? 'amber' : rawTheme;
+    ui.container.dataset.theme = resolvedTheme;
+    ui.container.dataset.mode = settings.watchMode || 'normal';
+    ui.container.style.setProperty('--lg-font-size', `${settings.fontSize || 22}px`);
+    ui.container.style.setProperty('--lg-trans-scale', String(settings.translationScale || 0.82));
+
+    // Apply custom theme CSS variables
+    const rgb = hexToRgb(settings.customBgColor || '#0f172a');
+    const alpha = Math.max(0, Math.min(90, Number(settings.customBgOpacity ?? 52))) / 100;
+    const blurPx = alpha === 0 ? 0 : Math.max(0, Math.min(32, Number(settings.customBlur ?? 20)));
+    ui.container.style.setProperty('--lg-custom-bg', `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${alpha.toFixed(2)})`);
+    ui.container.style.setProperty('--lg-custom-blur', `${blurPx}px`);
+    ui.container.style.setProperty(
+      '--lg-custom-border',
+      alpha === 0 ? 'transparent' : `rgba(255, 255, 255, ${(0.18 * Math.min(1, alpha * 2)).toFixed(2)})`
+    );
+    ui.container.style.setProperty(
+      '--lg-custom-shadow',
+      alpha === 0 ? 'none' : '0 12px 32px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.14)'
+    );
+    ui.container.style.setProperty('--lg-custom-orig', settings.customOrigColor || '#ffffff');
+    ui.container.style.setProperty('--lg-custom-trans', settings.customTransColor || '#bae6fd');
+
+    ui.transLine.classList.toggle('hidden', !settings.showTranslation);
+    ui.transToggleBtn.classList.toggle('active', Boolean(settings.showTranslation));
+
+    const modeLabels = {
+      normal: '一般',
+      'auto-pause': '每句暫停',
+      repeat: '單句循環',
+      listening: '聽力盲聽'
+    };
+    ui.modeBtn.textContent = modeLabels[settings.watchMode] || '一般';
+    ui.modeBtn.classList.toggle('active', settings.watchMode !== 'normal');
+    syncNativeSubtitleVisibility();
+  }
+
+  function getCurrentOriginalText() {
+    const cues = getActiveCues();
+    if (cues.length && lastCueIndex >= 0 && cues[lastCueIndex]) {
+      return cues[lastCueIndex].text;
+    }
+    return domFallbackText || '';
+  }
+
+  function renderCurrentSubtitle(force) {
+    if (!ui || !settings.enabled) return;
+    const origText = getCurrentOriginalText();
+    if (!origText) {
+      ui.subBox.classList.add('empty');
+      return;
+    }
+
+    ui.subBox.classList.remove('empty');
+
+    // Render tokenized clickable words safely
+    if (force || ui.origLine.dataset.raw !== origText) {
+      ui.origLine.dataset.raw = origText;
+      clearEl(ui.origLine);
+      const track = getActiveTrack();
+      const langHint = settings.sourceLang !== 'auto' ? settings.sourceLang : track?.lang || 'auto';
+      const tokens = Parser.tokenizeText(origText, langHint);
+
+      for (const tok of tokens) {
+        if (tok.isWord) {
+          const btn = createEl('button', 'lg-word', tok.text);
+          btn.type = 'button';
+          if (savedWordsSet.has(tok.text.toLowerCase())) {
+            btn.classList.add('saved');
+          }
+          btn.addEventListener('pointerdown', (e) => {
+            e.stopPropagation();
+            pauseVideoForPopover();
+          });
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            openWordPopover(tok.text, origText);
+          });
+          ui.origLine.appendChild(btn);
+        } else {
+          ui.origLine.appendChild(createEl('span', 'lg-punct', tok.text));
+        }
+      }
+    }
+
+    if (settings.showTranslation) {
+      const trans = translationMap.get(origText);
+      if (trans) {
+        ui.transLine.textContent = trans;
+      } else {
+        ui.transLine.textContent = '翻譯中…';
+        queueTranslation([origText]);
+      }
+    }
+  }
+
+  // --- Lookup & Grammar Popover ---
+
+  function pauseVideoForPopover() {
+    if (!settings.autoPauseOnWordClick) return;
+    if (!activeVideo || !activeVideo.isConnected) {
+      activeVideo = findBestVideo();
+    }
+    const videos = Array.from(document.querySelectorAll('video'));
+    let didPause = false;
+    for (const v of videos) {
+      if (!v.paused) {
+        v.pause();
+        didPause = true;
+        activeVideo = v;
+      }
+    }
+    if (didPause || (activeVideo && !activeVideo.paused)) {
+      if (activeVideo && !activeVideo.paused) activeVideo.pause();
+      pausedByPopover = true;
+      popoverPauseGuardUntil = Date.now() + 350;
+    }
+  }
+
+  function closePopover() {
+    if (!ui?.popover) return;
+    ui.popover.classList.add('hidden');
+    ui.container.classList.remove('pinned-bar');
+    popoverPauseGuardUntil = 0;
+    if (pausedByPopover && activeVideo && activeVideo.paused) {
+      pausedByPopover = false;
+      activeVideo.play().catch(() => {});
+    }
+  }
+
+  async function openWordPopover(word, sentence) {
+    if (!ui?.popover) return;
+    if (ui.moreMenu) {
+      ui.moreMenu.classList.add('hidden');
+      ui.moreBtn?.classList.remove('active');
+    }
+    pauseVideoForPopover();
+    ui.popover.classList.remove('hidden');
+    ui.container.classList.add('pinned-bar');
+    clearEl(ui.popover);
+
+    const header = createEl('div', 'lg-pop-header');
+    const wordWrap = createEl('div', 'lg-pop-word-wrap');
+    wordWrap.appendChild(createEl('span', 'lg-pop-word', word));
+    const closeBtn = createEl('button', 'lg-icon-btn icon-only');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', '關閉');
+    closeBtn.appendChild(createSvgIcon('close', 13));
+    closeBtn.addEventListener('click', closePopover);
+    header.append(wordWrap, closeBtn);
+
+    ui.popover.append(header, createSkeletonLoader());
+
+    const track = getActiveTrack();
+    const resp = await sendRuntimeMessage({
+      type: 'LOOKUP_WORD',
+      payload: {
+        word,
+        sentence,
+        sourceLang: settings.sourceLang !== 'auto' ? settings.sourceLang : track?.lang || 'auto'
+      }
+    });
+
+    if (!resp?.ok || !resp.result) {
+      clearEl(ui.popover);
+      ui.popover.append(header, createEl('div', 'lg-pop-note', `查詢失敗：${resp?.error || '網路錯誤'}`));
+      return;
+    }
+
+    const r = resp.result;
+    clearEl(ui.popover);
+
+    const top = createEl('div', 'lg-pop-header');
+    const left = createEl('div', 'lg-pop-word-wrap');
+    left.appendChild(createEl('span', 'lg-pop-word', r.word));
+    if (r.phonetic) left.appendChild(createEl('span', 'lg-pop-phonetic', r.phonetic));
+    if (r.level) left.appendChild(createEl('span', 'lg-badge', r.level));
+    if (r.aiPowered) left.appendChild(createEl('span', 'lg-badge lg-badge-ai', 'AI 語境'));
+
+    const actions = createEl('div', 'lg-pop-actions');
+
+    const speakBtn = createEl('button', 'lg-icon-btn icon-only');
+    speakBtn.type = 'button';
+    speakBtn.title = '朗讀發音';
+    speakBtn.setAttribute('aria-label', '朗讀發音');
+    speakBtn.appendChild(createSvgIcon('volume', 13));
+    speakBtn.addEventListener('click', () => {
+      if (r.audioUrl) {
+        new Audio(r.audioUrl).play().catch(() => speakText(r.word, r.detectedLang));
+      } else {
+        speakText(r.word, r.detectedLang);
+      }
+    });
+
+    const isSaved = savedWordsSet.has(r.word.toLowerCase());
+    const saveBtn = createEl(
+      'button',
+      isSaved ? 'lg-icon-btn save-btn is-saved' : 'lg-icon-btn save-btn'
+    );
+    saveBtn.type = 'button';
+    const renderSaveBtn = (saved) => {
+      clearEl(saveBtn);
+      saveBtn.append(
+        createSvgIcon(saved ? 'bookmarkCheck' : 'bookmarkPlus', 13),
+        document.createTextNode(saved ? '已儲存' : '單字卡')
+      );
+      saveBtn.classList.toggle('is-saved', saved);
+    };
+    renderSaveBtn(isSaved);
+    saveBtn.addEventListener('click', async () => {
+      const saveResp = await sendRuntimeMessage({
+        type: 'SAVE_VOCAB',
+        payload: {
+          word: r.word,
+          meaning: r.contextMeaning,
+          contextMeaning: r.note || r.contextMeaning,
+          phonetic: r.phonetic,
+          pos: r.pos,
+          sentence,
+          sentenceTranslation: translationMap.get(sentence) || '',
+          sourceLang: r.detectedLang || 'en',
+          videoTitle: document.title || '',
+          videoUrl: window.location.href,
+          timestamp: activeVideo ? Math.floor(activeVideo.currentTime) : 0
+        }
+      });
+      if (saveResp?.ok) {
+        savedWordsSet.add(r.word.toLowerCase());
+        renderSaveBtn(true);
+        renderCurrentSubtitle(true);
+      }
+    });
+
+    const closeBtn2 = createEl('button', 'lg-icon-btn icon-only');
+    closeBtn2.type = 'button';
+    closeBtn2.setAttribute('aria-label', '關閉');
+    closeBtn2.appendChild(createSvgIcon('close', 13));
+    closeBtn2.addEventListener('click', closePopover);
+
+    actions.append(speakBtn, saveBtn, closeBtn2);
+    top.append(left, actions);
+    ui.popover.appendChild(top);
+
+    const meaningEl = createEl('div', 'lg-pop-meaning', r.contextMeaning);
+    ui.popover.appendChild(meaningEl);
+
+    if (r.lemma && r.lemma.toLowerCase() !== r.word.toLowerCase()) {
+      ui.popover.appendChild(createEl('div', 'lg-pop-note', `原型：${r.lemma}${r.pos ? ` · ${r.pos}` : ''}`));
+    } else if (r.pos) {
+      ui.popover.appendChild(createEl('div', 'lg-pop-note', `詞性：${r.pos}`));
+    }
+
+    if (r.note) {
+      ui.popover.appendChild(createEl('div', 'lg-pop-note', r.note));
+    }
+
+    if (Array.isArray(r.dictionary) && r.dictionary.length) {
+      ui.popover.appendChild(createEl('div', 'lg-pop-section-title', '詞典釋義'));
+      const list = createEl('ul', 'lg-dict-list');
+      for (const item of r.dictionary.slice(0, 4)) {
+        const li = createEl('li', 'lg-dict-item');
+        if (item.pos) li.appendChild(createEl('span', 'lg-pos-tag', item.pos));
+        li.appendChild(document.createTextNode(item.meaning || ''));
+        list.appendChild(li);
+      }
+      ui.popover.appendChild(list);
+    }
+
+    if (sentence) {
+      const footerActions = createEl('div', 'lg-pop-actions');
+      footerActions.style.marginTop = '12px';
+      const grammarTrigger = createEl('button', 'lg-icon-btn');
+      grammarTrigger.type = 'button';
+      grammarTrigger.append(createSvgIcon('sparkles', 12), document.createTextNode('解析整句文法'));
+      grammarTrigger.addEventListener('click', () => openGrammarPopover(sentence));
+      footerActions.appendChild(grammarTrigger);
+      ui.popover.appendChild(footerActions);
+    }
+  }
+
+  async function openGrammarPopover(sentence) {
+    if (!ui?.popover) return;
+    if (ui.moreMenu) {
+      ui.moreMenu.classList.add('hidden');
+      ui.moreBtn?.classList.remove('active');
+    }
+    pauseVideoForPopover();
+    ui.popover.classList.remove('hidden');
+    ui.container.classList.add('pinned-bar');
+    clearEl(ui.popover);
+
+    const header = createEl('div', 'lg-pop-header');
+    const titleWrap = createEl('div', 'lg-pop-word-wrap');
+    titleWrap.append(createSvgIcon('sparkles', 15), createEl('span', 'lg-pop-word', '句子文法解析'));
+    const closeBtn = createEl('button', 'lg-icon-btn icon-only');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', '關閉');
+    closeBtn.appendChild(createSvgIcon('close', 13));
+    closeBtn.addEventListener('click', closePopover);
+    header.append(titleWrap, closeBtn);
+
+    ui.popover.append(
+      header,
+      createEl('div', 'lg-pop-note', sentence),
+      createSkeletonLoader()
+    );
+
+    const resp = await sendRuntimeMessage({
+      type: 'ANALYZE_GRAMMAR',
+      payload: { sentence }
+    });
+
+    clearEl(ui.popover);
+    ui.popover.appendChild(header);
+    ui.popover.appendChild(createEl('div', 'lg-pop-note', sentence));
+
+    if (!resp?.ok || !resp.result || resp.result.error) {
+      ui.popover.appendChild(
+        createEl('div', 'lg-pop-note', resp?.result?.error || resp?.error || '文法解析失敗')
+      );
+      return;
+    }
+
+    const g = resp.result;
+    if (g.translation) {
+      ui.popover.appendChild(createEl('div', 'lg-pop-meaning', g.translation));
+    }
+    if (g.summary) {
+      ui.popover.appendChild(createEl('div', 'lg-pop-note', g.summary));
+    }
+
+    if (Array.isArray(g.wordByWord) && g.wordByWord.length) {
+      ui.popover.appendChild(createEl('div', 'lg-pop-section-title', '逐詞拆解'));
+      const chips = createEl('div', 'lg-word-chips');
+      for (const w of g.wordByWord) {
+        const chip = createEl('span', 'lg-chip', w.word || '');
+        if (w.reading) chip.appendChild(createEl('span', 'lg-chip-sub', `(${w.reading})`));
+        if (w.meaning) chip.appendChild(createEl('span', 'lg-chip-sub', `· ${w.meaning}`));
+        chips.appendChild(chip);
+      }
+      ui.popover.appendChild(chips);
+    }
+
+    if (Array.isArray(g.structures) && g.structures.length) {
+      ui.popover.appendChild(createEl('div', 'lg-pop-section-title', '語法結構'));
+      for (const st of g.structures) {
+        const block = createEl('div', 'lg-grammar-block');
+        const head = createEl('div', 'lg-grammar-head');
+        head.appendChild(createEl('span', '', st.pattern || st.title || ''));
+        if (st.level) head.appendChild(createEl('span', 'lg-badge', st.level));
+        if (st.title && st.pattern && st.title !== st.pattern) {
+          head.appendChild(createEl('span', 'lg-pop-phonetic', st.title));
+        }
+        block.appendChild(head);
+        block.appendChild(createEl('div', 'lg-dict-item', st.explanation || ''));
+        ui.popover.appendChild(block);
+      }
+    }
+  }
+
+  // --- Download Bilingual Subtitles ---
+
+  function downloadBilingualSubtitle(format = 'srt') {
+    const cues = getActiveCues();
+    if (!cues.length) return;
+    const content = Parser.exportSubtitles(cues, translationMap, format);
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const safeTitle = (document.title || 'cuetap-subtitles')
+      .replace(/[\\/:*?"<>|]/g, '_')
+      .slice(0, 60);
+    a.href = url;
+    a.download = `${safeTitle}-bilingual.${format}`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  // --- Keyboard Shortcuts (A / S / D / E / R) ---
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && isWebFullscreen) {
+      e.preventDefault();
+      if (window === window.top && !activeVideo) {
+        isWebFullscreen = false;
+        clearWebFullscreenInDocument();
+        sendRuntimeMessage({ type: 'TOGGLE_WEB_FULLSCREEN', active: false });
+      } else {
+        toggleWebFullscreen(false);
+      }
+      return;
+    }
+
+    if (!settings.enabled || !settings.shortcutsEnabled || !activeVideo) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (isEditableTarget(e.target)) return;
+
+    const key = e.key.toLowerCase();
+    const cues = getActiveCues();
+
+    if (key === 'e') {
+      e.preventDefault();
+      settings.showTranslation = !settings.showTranslation;
+      sendRuntimeMessage({
+        type: 'UPDATE_SETTINGS',
+        payload: { showTranslation: settings.showTranslation }
+      });
+      applyOverlaySettings();
+      showHudToast(settings.showTranslation ? '已顯示雙語翻譯' : '已隱藏翻譯');
+      return;
+    }
+
+    if (!cues.length) return;
+
+    if (key === 'a') {
+      e.preventDefault();
+      const targetIdx = Math.max(0, (lastCueIndex > 0 ? lastCueIndex : 1) - 1);
+      jumpToCue(targetIdx, false);
+      showHudToast('上一句');
+    } else if (key === 'd') {
+      e.preventDefault();
+      const targetIdx = Math.min(cues.length - 1, Math.max(0, lastCueIndex + 1));
+      jumpToCue(targetIdx, false);
+      showHudToast('下一句');
+    } else if (key === 's') {
+      e.preventDefault();
+      const idx = lastCueIndex >= 0 ? lastCueIndex : 0;
+      jumpToCue(idx, true);
+      showHudToast(`${settings.slowPlaybackRate || 0.72}x 慢速重播`);
+    } else if (key === 'r') {
+      e.preventDefault();
+      const idx = lastCueIndex >= 0 ? lastCueIndex : 0;
+      jumpToCue(idx, false);
+      showHudToast('重播本句');
+    }
+  });
+
+  function jumpToCue(index, slow) {
+    const cues = getActiveCues();
+    if (!activeVideo || !cues[index]) return;
+    const cue = cues[index];
+    lastAutoPausedCueIdx = -1;
+    if (slow) {
+      if (slowReplayTargetEnd == null) {
+        normalPlaybackRateBeforeSlow = activeVideo.playbackRate || 1;
+      }
+      activeVideo.playbackRate = settings.slowPlaybackRate || 0.72;
+      slowReplayTargetEnd = Math.max(0, cue.end - offsetSec);
+    } else {
+      slowReplayTargetEnd = null;
+      activeVideo.playbackRate = normalPlaybackRateBeforeSlow || 1;
+    }
+    activeVideo.currentTime = Math.max(0, cue.start - offsetSec + 0.02);
+    if (activeVideo.paused) {
+      activeVideo.play().catch(() => {});
+    }
+  }
+
+  // --- Transcript Sync to Side Panel ---
+
+  function scheduleTranscriptSync() {
+    if (transcriptSyncTimer) clearTimeout(transcriptSyncTimer);
+    transcriptSyncTimer = setTimeout(() => {
+      const track = getActiveTrack();
+      if (!track || !track.cues.length) return;
+      const payloadCues = track.cues.map((c) => ({
+        start: c.start,
+        end: c.end,
+        text: c.text,
+        translation: translationMap.get(c.text) || ''
+      }));
+      sendRuntimeMessage({
+        type: 'UPDATE_TRANSCRIPT',
+        payload: {
+          videoTitle: document.title || '',
+          videoUrl: window.location.href,
+          source: track.source,
+          trackLabel: track.displayLabel || formatFriendlyTrackLabel(track, 0),
+          cues: payloadCues,
+          activeIndex: lastCueIndex
+        }
+      });
+    }, 300);
+  }
+
+  // --- Context-Menu Selection Toast (Any Webpage) ---
+
+  function showSelectionToast(word, lookup) {
+    if (window !== window.top) return;
+    const existing = document.getElementById('cuetap-selection-toast');
+    if (existing) existing.remove();
+
+    const host = document.createElement('div');
+    host.id = 'cuetap-selection-toast';
+    host.style.cssText = 'position:fixed;bottom:24px;right:24px;z-index:2147483647;';
+    const root = host.attachShadow({ mode: 'open' });
+
+    const style = document.createElement('style');
+    style.textContent = `
+      .toast {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans TC", sans-serif;
+        width: 340px;
+        background: linear-gradient(155deg, rgba(20, 26, 41, 0.82) 0%, rgba(12, 16, 26, 0.78) 100%);
+        backdrop-filter: blur(24px) saturate(170%);
+        -webkit-backdrop-filter: blur(24px) saturate(170%);
+        color: #f8fafc;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        border-radius: 18px;
+        padding: 15px 17px;
+        box-shadow: 0 18px 46px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+      }
+      .top { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px; }
+      .word { font-size:17px; font-weight:700; color:#fff; }
+      .meaning { font-size:15px; font-weight:600; color:#93c5fd; margin-bottom:6px; }
+      .note { font-size:12.5px; color:rgba(241, 245, 249, 0.85); margin-bottom:10px; line-height:1.45; }
+      .btns { display:flex; gap:6px; }
+      button {
+        display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+        height: 28px; padding: 0 10px; border-radius: 999px; font-size: 11.5px; font-weight: 500;
+        cursor: pointer; white-space: nowrap;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        background: rgba(255, 255, 255, 0.08); color: #f1f5f9;
+      }
+      button:hover { background: rgba(255, 255, 255, 0.16); }
+      button.icon-btn { width: 28px; padding: 0; }
+      button.save {
+        background: rgba(66, 133, 244, 0.24);
+        border-color: rgba(138, 180, 248, 0.5);
+        color: #d2e3fc;
+        font-weight: 600;
+      }
+      button.save.saved {
+        background: rgba(52, 168, 83, 0.24);
+        border-color: rgba(134, 239, 172, 0.45);
+        color: #bbf7d0;
+      }
+    `;
+    root.appendChild(style);
+
+    const card = createEl('div', 'toast');
+    const top = createEl('div', 'top');
+    top.appendChild(createEl('span', 'word', word));
+    const close = createEl('button', 'icon-btn');
+    close.type = 'button';
+    close.setAttribute('aria-label', '關閉');
+    close.appendChild(createSvgIcon('close', 13));
+    close.addEventListener('click', () => host.remove());
+    top.appendChild(close);
+
+    card.appendChild(top);
+    card.appendChild(createEl('div', 'meaning', lookup?.contextMeaning || '無法取得翻譯'));
+    if (lookup?.note) card.appendChild(createEl('div', 'note', lookup.note));
+
+    const btns = createEl('div', 'btns');
+    const speak = createEl('button', '');
+    speak.type = 'button';
+    speak.appendChild(createSvgIcon('volume', 13));
+    speak.appendChild(createEl('span', '', '朗讀'));
+    speak.addEventListener('click', () => speakText(word, lookup?.detectedLang));
+
+    const save = createEl('button', 'save');
+    save.type = 'button';
+    save.appendChild(createSvgIcon('bookmarkPlus', 13));
+    save.appendChild(createEl('span', '', '存到單字卡'));
+    save.addEventListener('click', async () => {
+      const r = await sendRuntimeMessage({
+        type: 'SAVE_VOCAB',
+        payload: {
+          word,
+          meaning: lookup?.contextMeaning || '',
+          phonetic: lookup?.phonetic || '',
+          sentence: word,
+          videoTitle: document.title || '',
+          videoUrl: window.location.href
+        }
+      });
+      if (r?.ok) {
+        clearElement(save);
+        save.classList.add('saved');
+        save.appendChild(createSvgIcon('bookmarkCheck', 13));
+        save.appendChild(createEl('span', '', '已儲存'));
+      }
+    });
+
+    btns.append(speak, save);
+    card.appendChild(btns);
+    root.appendChild(card);
+    document.body.appendChild(host);
+
+    setTimeout(() => {
+      if (host.isConnected) host.remove();
+    }, 12000);
+  }
+
+  // --- Chrome Runtime Messages ---
+
+  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (!message || !message.type) return;
+
+    if (message.type === 'SETTINGS_CHANGED' && message.settings) {
+      const targetChanged = message.settings.targetLang !== settings.targetLang;
+      settings = { ...DEFAULT_SETTINGS, ...message.settings };
+      if (targetChanged) {
+        translationMap.clear();
+        pretranslateWindow(Math.max(0, lastCueIndex));
+      }
+      applyOverlaySettings();
+      renderCurrentSubtitle(true);
+      return;
+    }
+
+    if (message.type === 'VOCAB_UPDATED' && Array.isArray(message.words)) {
+      savedWordsSet = new Set(message.words);
+      renderCurrentSubtitle(true);
+      return;
+    }
+
+    if (message.type === 'SHOW_SELECTION_TOAST' && message.payload) {
+      showSelectionToast(message.payload.word, message.payload.lookup);
+      return;
+    }
+
+    if (message.type === 'APPLY_WEB_FULLSCREEN' && !message.active) {
+      isWebFullscreen = false;
+      updateWebFsButtonUI();
+      clearWebFullscreenInDocument();
+      return;
+    }
+
+    if (message.type === 'GET_FRAME_STATUS') {
+      if (activeVideo) {
+        const currentTrack = getActiveTrack();
+        sendResponse({
+          hasVideo: true,
+          trackCount: tracksMap.size,
+          activeTrackLabel: currentTrack
+            ? currentTrack.displayLabel || formatFriendlyTrackLabel(currentTrack, 0)
+            : domFallbackText
+              ? '畫面字幕偵測'
+              : '尚未偵測到字幕',
+          cueCount: getActiveCues().length,
+          currentTime: formatClock(activeVideo.currentTime),
+          offsetSec
+        });
+      }
+      return;
+    }
+
+    if (message.type === 'VIDEO_COMMAND' && activeVideo) {
+      const { command, value } = message;
+      if (command === 'SEEK_TIME' && typeof value === 'number') {
+        activeVideo.currentTime = Math.max(0, value - offsetSec + 0.02);
+        if (activeVideo.paused) activeVideo.play().catch(() => {});
+      } else if (command === 'DOWNLOAD_SUBS') {
+        downloadBilingualSubtitle(value || 'srt');
+      } else if (command === 'ADJUST_OFFSET' && typeof value === 'number') {
+        adjustOffset(value);
+      } else if (command === 'LOOKUP_GRAMMAR') {
+        const text = getCurrentOriginalText();
+        if (text) openGrammarPopover(text);
+      }
+    }
+  });
+
+  // --- Fullscreen & Video Watchdog ---
+
+  function handleFullscreenChange() {
+    if (activeVideo) {
+      ensureOverlayMounted(activeVideo);
+    }
+  }
+  document.addEventListener('fullscreenchange', handleFullscreenChange);
+  document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
+
+  function scanForVideos() {
+    const best = findBestVideo();
+    if (best) {
+      bindVideo(best);
+      ensureOverlayMounted(best);
+      scanVideoTracks(best);
+    }
+  }
+
+  async function init() {
+    const [settingsResp, vocabResp] = await Promise.all([
+      sendRuntimeMessage({ type: 'GET_SETTINGS' }),
+      sendRuntimeMessage({ type: 'GET_VOCAB' })
+    ]);
+
+    if (settingsResp?.ok && settingsResp.settings) {
+      settings = { ...DEFAULT_SETTINGS, ...settingsResp.settings };
+    }
+    if (vocabResp?.ok && Array.isArray(vocabResp.vocab)) {
+      savedWordsSet = new Set(vocabResp.vocab.map((c) => c.normalizedWord));
+    }
+
+    // Request buffered subtitles captured by MAIN-world page-bridge before document_idle
+    window.dispatchEvent(new CustomEvent(EVENT_READY));
+
+    scanForVideos();
+    videoObserver = new MutationObserver(() => {
+      if (!activeVideo || !activeVideo.isConnected) {
+        activeVideo = null;
+        scanForVideos();
+      } else {
+        scanVideoTracks(activeVideo);
+      }
+    });
+    videoObserver.observe(document.documentElement, { childList: true, subtree: true });
+
+    // Periodic lightweight check for dynamically sized videos (e.g. iframe players)
+    setInterval(() => {
+      if (!activeVideo || !activeVideo.isConnected) {
+        scanForVideos();
+      } else if (tracksMap.size === 0) {
+        scanVideoTracks(activeVideo);
+      }
+    }, 2500);
+  }
+
+  init();
+})();

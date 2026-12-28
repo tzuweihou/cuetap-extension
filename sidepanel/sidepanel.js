@@ -1,0 +1,809 @@
+import { DEFAULT_SETTINGS, SUPPORT_LINKS } from '../shared/constants.js';
+import { isDue, previewIntervals } from '../shared/srs.js';
+
+const PRESET_GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'];
+const VALID_TABS = new Set(['transcript', 'review', 'vocab', 'settings']);
+
+let transcript = null;
+let activeCueIndex = -1;
+let vocabList = [];
+let settings = { ...DEFAULT_SETTINGS };
+let reviewRevealed = false;
+let currentTab = 'transcript';
+
+// Smart auto-follow scroll state for Live Transcript
+let autoFollow = true;
+let programmaticScrollUntil = 0;
+
+// SRS session progress tracking
+let sessionTotalDue = 0;
+let sessionReviewedCount = 0;
+
+const elDuePill = document.getElementById('due-pill');
+const elTranscriptMeta = document.getElementById('transcript-meta');
+const elTranscriptList = document.getElementById('transcript-list');
+const elTranscriptSearch = document.getElementById('transcript-search');
+const elBackToLive = document.getElementById('btn-back-to-live');
+const elReviewWrap = document.getElementById('review-wrap');
+const elVocabSearch = document.getElementById('vocab-search');
+const elVocabCount = document.getElementById('vocab-count');
+const elVocabList = document.getElementById('vocab-list');
+
+const elAiProvider = document.getElementById('ai-provider');
+const elGeminiFields = document.getElementById('gemini-fields');
+const elOpenaiFields = document.getElementById('openai-fields');
+const elGeminiKey = document.getElementById('gemini-key');
+const elGeminiModelPreset = document.getElementById('gemini-model-preset');
+const elGeminiModelCustom = document.getElementById('gemini-model-custom');
+const elOpenaiBase = document.getElementById('openai-base');
+const elOpenaiKey = document.getElementById('openai-key');
+const elOpenaiModel = document.getElementById('openai-model');
+const elHybridRow = document.getElementById('hybrid-row');
+const elSubtitleFreeEngine = document.getElementById('subtitle-free-engine');
+const elShortcuts = document.getElementById('shortcuts-enabled');
+const elSlowRate = document.getElementById('slow-rate');
+const elSettingsForm = document.getElementById('settings-form');
+const elTestAiBtn = document.getElementById('btn-test-ai');
+const elSaveMsg = document.getElementById('save-msg');
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function clearEl(el) {
+  while (el && el.firstChild) el.removeChild(el.firstChild);
+}
+
+function createEl(tag, className, text) {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (text != null) el.textContent = String(text);
+  return el;
+}
+
+function createSvgIcon(name, size = 14) {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+
+  const add = (tag, attrs) => {
+    const node = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+    svg.appendChild(node);
+  };
+
+  if (name === 'volume') {
+    add('polygon', { points: '11 5 6 9 2 9 2 15 6 15 11 19 11 5' });
+    add('path', { d: 'M15.54 8.46a5 5 0 0 1 0 7.07' });
+    add('path', { d: 'M19.07 4.93a10 10 0 0 1 0 14.14' });
+  } else if (name === 'trash') {
+    add('polyline', { points: '3 6 5 6 21 6' });
+    add('path', { d: 'M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6' });
+    add('path', { d: 'M10 11v6' });
+    add('path', { d: 'M14 11v6' });
+    add('path', { d: 'M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2' });
+  } else if (name === 'subtitles') {
+    add('rect', { x: '2', y: '4', width: '20', height: '16', rx: '3' });
+    add('path', { d: 'M6 12h4' });
+    add('path', { d: 'M14 12h4' });
+    add('path', { d: 'M6 16h8' });
+    add('path', { d: 'M17 16h1' });
+  } else if (name === 'check') {
+    add('path', { d: 'M22 11.08V12a10 10 0 1 1-5.93-9.14' });
+    add('polyline', { points: '22 4 12 14.01 9 11.01' });
+  } else if (name === 'layers') {
+    add('polygon', { points: '12 2 2 7 12 12 22 7 12 2' });
+    add('polyline', { points: '2 17 12 22 22 17' });
+    add('polyline', { points: '2 12 12 17 22 12' });
+  } else if (name === 'book') {
+    add('path', { d: 'M4 19.5A2.5 2.5 0 0 1 6.5 17H20' });
+    add('path', { d: 'M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z' });
+  }
+
+  return svg;
+}
+
+function buildEmptyCard({ icon, iconClass = '', title, desc, steps = [] }) {
+  const card = createEl('div', 'empty-card');
+  const iconBox = createEl('div', `empty-icon${iconClass ? ' ' + iconClass : ''}`);
+  iconBox.appendChild(createSvgIcon(icon, 22));
+  card.appendChild(iconBox);
+  card.appendChild(createEl('div', 'empty-title', title));
+  if (desc) card.appendChild(createEl('div', 'empty-desc', desc));
+  if (steps.length) {
+    const list = createEl('div', 'empty-steps');
+    steps.forEach((text, i) => {
+      const row = createEl('div', 'empty-step');
+      row.appendChild(createEl('span', 'step-num', String(i + 1)));
+      row.appendChild(createEl('span', '', text));
+      list.appendChild(row);
+    });
+    card.appendChild(list);
+  }
+  return card;
+}
+
+function buildHighlightedSentence(sentence, word) {
+  const frag = document.createDocumentFragment();
+  const text = String(sentence || '');
+  const target = String(word || '').trim();
+  if (!target) {
+    frag.appendChild(document.createTextNode(text));
+    return frag;
+  }
+
+  const escaped = target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const isLatin = /^[A-Za-z0-9'-]+$/.test(target);
+  const re = new RegExp(isLatin ? `\\b${escaped}\\b` : escaped, 'gi');
+  let lastIndex = 0;
+  let match;
+  let found = false;
+
+  while ((match = re.exec(text)) !== null) {
+    found = true;
+    if (match.index > lastIndex) {
+      frag.appendChild(document.createTextNode(text.slice(lastIndex, match.index)));
+    }
+    const mark = createEl('mark', 'fc-hl', match[0]);
+    frag.appendChild(mark);
+    lastIndex = re.lastIndex;
+    if (match[0].length === 0) break;
+  }
+
+  if (!found) {
+    frag.appendChild(document.createTextNode(text));
+  } else if (lastIndex < text.length) {
+    frag.appendChild(document.createTextNode(text.slice(lastIndex)));
+  }
+  return frag;
+}
+
+function formatTime(sec) {
+  const s = Math.max(0, Math.floor(sec || 0));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${String(r).padStart(2, '0')}`;
+}
+
+function speakWord(text, lang = 'en') {
+  if (!text || typeof speechSynthesis === 'undefined') return;
+  try {
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    const map = { en: 'en-US', ja: 'ja-JP', ko: 'ko-KR', zh: 'zh-TW', es: 'es-ES', fr: 'fr-FR', de: 'de-DE' };
+    u.lang = map[lang] || lang || 'en-US';
+    u.rate = 0.92;
+    speechSynthesis.speak(u);
+  } catch {
+    // Ignore
+  }
+}
+
+// --- Tab Navigation ---
+
+function switchTab(target) {
+  if (!VALID_TABS.has(target)) return;
+  currentTab = target;
+  document.querySelectorAll('.tab').forEach((b) => {
+    const isTarget = b.dataset.tab === target;
+    b.classList.toggle('active', isTarget);
+    b.setAttribute('aria-selected', String(isTarget));
+  });
+  document.querySelectorAll('.panel').forEach((p) => {
+    p.classList.toggle('active', p.id === `panel-${target}`);
+  });
+  if (target === 'review') renderReview();
+  if (target === 'vocab') renderVocab();
+}
+
+document.querySelectorAll('.tab').forEach((tabBtn) => {
+  tabBtn.addEventListener('click', () => switchTab(tabBtn.dataset.tab));
+});
+
+elDuePill.addEventListener('click', () => switchTab('review'));
+
+// --- Panel 1: Live Transcript (Smart Auto-Follow Scroll) ---
+
+function setBackToLiveVisible(visible) {
+  if (!elBackToLive) return;
+  const hasActive = Boolean(transcript?.cues?.length && activeCueIndex >= 0 && !elTranscriptSearch.value.trim());
+  elBackToLive.classList.toggle('hidden', !(visible && hasActive));
+}
+
+function scrollToActiveCue(behavior = 'smooth') {
+  const next = elTranscriptList.querySelector(`.cue-item[data-idx="${activeCueIndex}"]`);
+  if (!next) return;
+  programmaticScrollUntil = Date.now() + 550;
+  next.scrollIntoView({ block: 'center', behavior });
+}
+
+function pauseAutoFollowFromUser() {
+  if (!transcript?.cues?.length || activeCueIndex < 0) return;
+  if (elTranscriptSearch.value.trim()) return;
+  if (autoFollow) {
+    autoFollow = false;
+    setBackToLiveVisible(true);
+  }
+}
+
+elTranscriptList.addEventListener('wheel', pauseAutoFollowFromUser, { passive: true });
+elTranscriptList.addEventListener('touchmove', pauseAutoFollowFromUser, { passive: true });
+elTranscriptList.addEventListener('scroll', () => {
+  if (Date.now() < programmaticScrollUntil) return;
+  if (!transcript?.cues?.length || activeCueIndex < 0 || elTranscriptSearch.value.trim()) return;
+  const activeEl = elTranscriptList.querySelector(`.cue-item[data-idx="${activeCueIndex}"]`);
+  if (!activeEl) return;
+  const listRect = elTranscriptList.getBoundingClientRect();
+  const itemRect = activeEl.getBoundingClientRect();
+  const outOfView = itemRect.bottom < listRect.top + 8 || itemRect.top > listRect.bottom - 8;
+  if (outOfView) {
+    autoFollow = false;
+    setBackToLiveVisible(true);
+  }
+}, { passive: true });
+
+elBackToLive.addEventListener('click', () => {
+  autoFollow = true;
+  setBackToLiveVisible(false);
+  scrollToActiveCue('smooth');
+});
+
+function renderTranscript() {
+  clearEl(elTranscriptList);
+  const query = elTranscriptSearch.value.trim().toLowerCase();
+
+  if (!transcript || !Array.isArray(transcript.cues) || !transcript.cues.length) {
+    elTranscriptMeta.textContent = '尚未偵測到播放中的影片字幕';
+    setBackToLiveVisible(false);
+    elTranscriptList.appendChild(
+      buildEmptyCard({
+        icon: 'subtitles',
+        title: '等待影片字幕同步',
+        desc: '在 YouTube 或任一支援字幕的影音網站播放影片後，CueTap 會自動同步雙語逐字稿到這裡。',
+        steps: [
+          '開啟任一部含有 CC 或外掛字幕的影片並開始播放',
+          '點選影片字幕中任何單字，即可自動暫停並查詢語境詞義',
+          '若網站無內建字幕，可從影片上方工具列「更多」匯入 .srt / .vtt'
+        ]
+      })
+    );
+    return;
+  }
+
+  elTranscriptMeta.textContent = `${transcript.trackLabel || '字幕軌'} · 共 ${transcript.cues.length} 句 · 點擊跳轉`;
+
+  const frag = document.createDocumentFragment();
+  let matchCount = 0;
+  transcript.cues.forEach((cue, idx) => {
+    if (
+      query &&
+      !cue.text.toLowerCase().includes(query) &&
+      !(cue.translation || '').toLowerCase().includes(query)
+    ) {
+      return;
+    }
+    matchCount++;
+
+    const btn = createEl('button', idx === activeCueIndex ? 'cue-item active' : 'cue-item');
+    btn.type = 'button';
+    btn.dataset.idx = String(idx);
+    btn.appendChild(createEl('div', 'cue-time', formatTime(cue.start)));
+    btn.appendChild(createEl('div', 'cue-orig', cue.text));
+    if (cue.translation) {
+      btn.appendChild(createEl('div', 'cue-trans', cue.translation));
+    }
+    btn.addEventListener('click', () => {
+      autoFollow = true;
+      setBackToLiveVisible(false);
+      chrome.runtime.sendMessage({
+        type: 'CONTROL_ACTIVE_VIDEO',
+        command: 'SEEK_TIME',
+        value: cue.start
+      });
+    });
+    frag.appendChild(btn);
+  });
+
+  if (!matchCount) {
+    elTranscriptList.appendChild(
+      buildEmptyCard({
+        icon: 'subtitles',
+        title: '找不到符合的台詞',
+        desc: '試試其他關鍵字，或清空搜尋欄檢視完整逐字稿。'
+      })
+    );
+    setBackToLiveVisible(false);
+    return;
+  }
+
+  elTranscriptList.appendChild(frag);
+  if (autoFollow && !query && activeCueIndex >= 0) {
+    scrollToActiveCue('auto');
+  } else {
+    setBackToLiveVisible(!autoFollow);
+  }
+}
+
+function highlightActiveCueInTranscript(idx) {
+  activeCueIndex = idx;
+  const prev = elTranscriptList.querySelector('.cue-item.active');
+  if (prev) prev.classList.remove('active');
+  const next = elTranscriptList.querySelector(`.cue-item[data-idx="${idx}"]`);
+  if (next) {
+    next.classList.add('active');
+    if (autoFollow && !elTranscriptSearch.value.trim()) {
+      scrollToActiveCue('smooth');
+      setBackToLiveVisible(false);
+    } else {
+      setBackToLiveVisible(true);
+    }
+  }
+}
+
+elTranscriptSearch.addEventListener('input', renderTranscript);
+
+document.getElementById('btn-export-srt').addEventListener('click', () => {
+  chrome.runtime.sendMessage({ type: 'CONTROL_ACTIVE_VIDEO', command: 'DOWNLOAD_SUBS', value: 'srt' });
+});
+document.getElementById('btn-export-vtt').addEventListener('click', () => {
+  chrome.runtime.sendMessage({ type: 'CONTROL_ACTIVE_VIDEO', command: 'DOWNLOAD_SUBS', value: 'vtt' });
+});
+
+// --- Panel 2: SRS Flashcard Review ---
+
+function updateDuePill() {
+  const due = vocabList.filter((c) => isDue(c)).length;
+  elDuePill.textContent = `${due} 張待複習`;
+  elDuePill.classList.toggle('has-due', due > 0);
+}
+
+async function submitReviewRating(card, ratingId) {
+  const resp = await chrome.runtime.sendMessage({
+    type: 'REVIEW_VOCAB',
+    id: card.id,
+    rating: ratingId
+  });
+  if (resp?.ok && Array.isArray(resp.vocab)) {
+    vocabList = resp.vocab;
+  }
+  if (ratingId !== 'again') {
+    sessionReviewedCount += 1;
+  }
+  reviewRevealed = false;
+  renderReview();
+  renderVocab();
+}
+
+function renderReview() {
+  clearEl(elReviewWrap);
+  updateDuePill();
+
+  const dueCards = vocabList.filter((c) => isDue(c));
+  if (!dueCards.length) {
+    sessionTotalDue = 0;
+    sessionReviewedCount = 0;
+    if (vocabList.length) {
+      elReviewWrap.appendChild(
+        buildEmptyCard({
+          icon: 'check',
+          iconClass: 'success',
+          title: '今日複習全部完成！',
+          desc: `太棒了！生字本中的 ${vocabList.length} 張單字卡都已排程完畢，等下次間隔重複時間到再回來鞏固記憶。`
+        })
+      );
+    } else {
+      elReviewWrap.appendChild(
+        buildEmptyCard({
+          icon: 'layers',
+          title: '打造你的專屬記憶卡',
+          desc: '看影片遇到生字時一鍵收藏，CueTap 會自動帶入原句並以間隔重複算法安排複習。',
+          steps: [
+            '在影片雙語字幕中點擊任何不熟的單字',
+            '在彈出的語境詞典按「加入單字卡」',
+            '回到這裡用 Space 翻面、1–4 評分快速複習'
+          ]
+        })
+      );
+    }
+    return;
+  }
+
+  if (sessionTotalDue === 0 || dueCards.length + sessionReviewedCount > sessionTotalDue) {
+    sessionTotalDue = dueCards.length + sessionReviewedCount;
+  }
+
+  const card = dueCards[0];
+  const intervals = previewIntervals(card);
+  const progressPct = Math.min(100, Math.round((sessionReviewedCount / Math.max(1, sessionTotalDue)) * 100));
+
+  const sessionBar = createEl('div', 'fc-session-bar');
+  const sessionMeta = createEl('div', 'fc-session-meta');
+  sessionMeta.appendChild(createEl('span', '', `本輪進度 ${sessionReviewedCount} / ${sessionTotalDue}`));
+  sessionMeta.appendChild(createEl('span', '', `剩餘 ${dueCards.length} 張`));
+  const track = createEl('div', 'fc-progress-track');
+  const fill = createEl('div', 'fc-progress-fill');
+  fill.style.width = `${progressPct}%`;
+  track.appendChild(fill);
+  sessionBar.append(sessionMeta, track);
+  elReviewWrap.appendChild(sessionBar);
+
+  const box = createEl('div', 'flashcard');
+
+  const wordRow = createEl('div', 'fc-word-row');
+  wordRow.appendChild(createEl('div', 'fc-word', card.word));
+  const speakBtn = createEl('button', 'mini-btn icon-only');
+  speakBtn.type = 'button';
+  speakBtn.title = '朗讀發音';
+  speakBtn.setAttribute('aria-label', '朗讀發音');
+  speakBtn.appendChild(createSvgIcon('volume', 15));
+  speakBtn.addEventListener('click', () => speakWord(card.word, card.sourceLang));
+  wordRow.appendChild(speakBtn);
+  box.appendChild(wordRow);
+
+  if (card.phonetic) box.appendChild(createEl('div', 'fc-phonetic', card.phonetic));
+
+  if (card.sentence) {
+    const sentEl = createEl('div', 'fc-sentence');
+    sentEl.appendChild(buildHighlightedSentence(card.sentence, card.word));
+    box.appendChild(sentEl);
+  }
+
+  if (!reviewRevealed) {
+    const showBtn = createEl('button', 'btn-primary');
+    showBtn.type = 'button';
+    showBtn.style.width = '100%';
+    showBtn.appendChild(createEl('span', '', '顯示釋義與答案'));
+    showBtn.appendChild(createEl('kbd', 'kbd-hint', 'Space'));
+    showBtn.addEventListener('click', () => {
+      reviewRevealed = true;
+      renderReview();
+    });
+    box.appendChild(showBtn);
+  } else {
+    const ans = createEl('div', 'fc-answer');
+    ans.appendChild(createEl('div', 'fc-meaning', card.meaning || '（無釋義）'));
+    if (card.sentenceTranslation) {
+      ans.appendChild(createEl('div', 'fc-trans', card.sentenceTranslation));
+    }
+
+    const ratings = [
+      { id: 'again', key: '1', label: '再來一次', sub: intervals.again },
+      { id: 'hard', key: '2', label: '困難', sub: intervals.hard },
+      { id: 'good', key: '3', label: '良好', sub: intervals.good },
+      { id: 'easy', key: '4', label: '簡單', sub: intervals.easy }
+    ];
+    const grid = createEl('div', 'rating-grid');
+    for (const r of ratings) {
+      const btn = createEl('button', `rate-btn ${r.id}`);
+      btn.type = 'button';
+      btn.appendChild(createEl('kbd', 'kbd-hint', r.key));
+      btn.appendChild(createEl('strong', '', r.label));
+      btn.appendChild(createEl('span', '', r.sub));
+      btn.addEventListener('click', () => submitReviewRating(card, r.id));
+      grid.appendChild(btn);
+    }
+    ans.appendChild(grid);
+    box.appendChild(ans);
+  }
+
+  elReviewWrap.appendChild(box);
+
+  const hintBar = createEl('div', 'fc-shortcut-hint');
+  hintBar.appendChild(createEl('span', '', '鍵盤捷徑：'));
+  hintBar.appendChild(createEl('kbd', 'kbd-hint', 'Space'));
+  hintBar.appendChild(createEl('span', '', '翻面 ·'));
+  hintBar.appendChild(createEl('kbd', 'kbd-hint', '1'));
+  hintBar.appendChild(createEl('span', '', '–'));
+  hintBar.appendChild(createEl('kbd', 'kbd-hint', '4'));
+  hintBar.appendChild(createEl('span', '', '評分'));
+  elReviewWrap.appendChild(hintBar);
+}
+
+// Keyboard shortcuts for SRS Flashcards
+document.addEventListener('keydown', (e) => {
+  if (currentTab !== 'review') return;
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const tag = (e.target?.tagName || '').toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return;
+
+  const dueCards = vocabList.filter((c) => isDue(c));
+  if (!dueCards.length) return;
+  const card = dueCards[0];
+
+  if (!reviewRevealed && (e.code === 'Space' || e.key === 'Enter')) {
+    e.preventDefault();
+    reviewRevealed = true;
+    renderReview();
+    return;
+  }
+
+  if (reviewRevealed) {
+    const keyMap = { '1': 'again', '2': 'hard', '3': 'good', '4': 'easy' };
+    if (keyMap[e.key]) {
+      e.preventDefault();
+      submitReviewRating(card, keyMap[e.key]);
+    }
+  }
+});
+
+// --- Panel 3: Vocabulary List ---
+
+function renderVocab() {
+  clearEl(elVocabList);
+  updateDuePill();
+
+  const q = elVocabSearch.value.trim().toLowerCase();
+  const filtered = vocabList.filter(
+    (c) =>
+      !q ||
+      c.word.toLowerCase().includes(q) ||
+      (c.meaning || '').toLowerCase().includes(q) ||
+      (c.sentence || '').toLowerCase().includes(q)
+  );
+
+  elVocabCount.textContent = `共 ${filtered.length} / ${vocabList.length} 個單字`;
+
+  if (!filtered.length) {
+    elVocabList.appendChild(
+      buildEmptyCard({
+        icon: 'book',
+        title: vocabList.length ? '找不到符合的單字' : '生字本目前是空的',
+        desc: vocabList.length
+          ? '換個關鍵字試試看，或清除搜尋條件。'
+          : '看影片時點擊任意字幕單字並按「加入單字卡」，就會自動收藏到這裡，還可一鍵匯出 Anki CSV。'
+      })
+    );
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  for (const card of filtered) {
+    const item = createEl('article', 'vocab-card');
+    const top = createEl('div', 'vocab-top');
+    top.appendChild(createEl('span', 'vocab-word', card.word));
+
+    const actions = createEl('div', 'small-actions');
+    const sp = createEl('button', 'mini-btn icon-only');
+    sp.type = 'button';
+    sp.title = '朗讀發音';
+    sp.setAttribute('aria-label', '朗讀發音');
+    sp.appendChild(createSvgIcon('volume', 13));
+    sp.addEventListener('click', () => speakWord(card.word, card.sourceLang));
+
+    const del = createEl('button', 'mini-btn icon-only danger');
+    del.type = 'button';
+    del.title = '刪除單字';
+    del.setAttribute('aria-label', '刪除單字');
+    del.appendChild(createSvgIcon('trash', 13));
+    del.addEventListener('click', async () => {
+      const resp = await chrome.runtime.sendMessage({ type: 'DELETE_VOCAB', id: card.id });
+      if (resp?.ok && Array.isArray(resp.vocab)) {
+        vocabList = resp.vocab;
+        renderVocab();
+        renderReview();
+      }
+    });
+
+    actions.append(sp, del);
+    top.appendChild(actions);
+    item.appendChild(top);
+
+    item.appendChild(createEl('div', 'vocab-meaning', card.meaning));
+    if (card.sentence) {
+      const sent = createEl('div', 'vocab-sent');
+      sent.appendChild(buildHighlightedSentence(card.sentence, card.word));
+      item.appendChild(sent);
+    }
+
+    const meta = createEl('div', 'vocab-meta');
+    meta.appendChild(createEl('span', '', card.phonetic || card.pos || ''));
+    if (card.videoUrl && /^https?:\/\//i.test(card.videoUrl)) {
+      const a = createEl('a', '', `影片 ${formatTime(card.timestamp)} ↗`);
+      a.href = card.videoUrl;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      meta.appendChild(a);
+    }
+    item.appendChild(meta);
+    frag.appendChild(item);
+  }
+  elVocabList.appendChild(frag);
+}
+
+elVocabSearch.addEventListener('input', renderVocab);
+
+document.getElementById('btn-export-anki').addEventListener('click', () => {
+  if (!vocabList.length) return;
+  const csvEscape = (v) => `"${String(v || '').replace(/"/g, '""')}"`;
+  const rows = [
+    ['Word', 'Phonetic', 'Meaning', 'Sentence', 'Translation', 'Source'].join(','),
+    ...vocabList.map((c) =>
+      [c.word, c.phonetic, c.meaning, c.sentence, c.sentenceTranslation, c.videoTitle]
+        .map(csvEscape)
+        .join(',')
+    )
+  ];
+  const blob = new Blob(['\uFEFF' + rows.join('\n')], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'cuetap-anki-cards.csv';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+
+// --- Panel 4: AI & Playback Settings ---
+
+function setStatusMessage(text, variant = 'ok', autoClearMs = 0) {
+  elSaveMsg.textContent = text;
+  elSaveMsg.className = `save-msg${variant === 'err' ? ' err' : variant === 'info' ? ' info' : ''}`;
+  if (autoClearMs > 0) {
+    setTimeout(() => {
+      if (elSaveMsg.textContent === text) elSaveMsg.textContent = '';
+    }, autoClearMs);
+  }
+}
+
+function getSelectedGeminiModel() {
+  if (elGeminiModelPreset.value === '__custom__') {
+    return elGeminiModelCustom.value.trim() || 'gemini-3.5-flash-lite';
+  }
+  return elGeminiModelPreset.value || 'gemini-3.5-flash-lite';
+}
+
+function toggleProviderFields() {
+  const p = elAiProvider.value;
+  elGeminiFields.classList.toggle('hidden', p !== 'gemini');
+  elOpenaiFields.classList.toggle('hidden', p !== 'openai');
+  if (elHybridRow) elHybridRow.classList.toggle('hidden', p === 'free');
+}
+
+function toggleGeminiCustomInput() {
+  const isCustom = elGeminiModelPreset.value === '__custom__';
+  elGeminiModelCustom.classList.toggle('hidden', !isCustom);
+}
+
+elAiProvider.addEventListener('change', toggleProviderFields);
+elGeminiModelPreset.addEventListener('change', toggleGeminiCustomInput);
+
+function syncSettingsForm() {
+  elAiProvider.value = settings.aiProvider || 'free';
+  elGeminiKey.value = settings.geminiApiKey || '';
+
+  const savedModel = settings.geminiModel || 'gemini-3.5-flash-lite';
+  if (PRESET_GEMINI_MODELS.includes(savedModel)) {
+    elGeminiModelPreset.value = savedModel;
+    elGeminiModelCustom.value = '';
+  } else {
+    elGeminiModelPreset.value = '__custom__';
+    elGeminiModelCustom.value = savedModel;
+  }
+  toggleGeminiCustomInput();
+
+  elOpenaiBase.value = settings.openaiBaseUrl || 'https://api.openai.com/v1';
+  elOpenaiKey.value = settings.openaiApiKey || '';
+  elOpenaiModel.value = settings.openaiModel || 'gpt-4o-mini';
+  if (elSubtitleFreeEngine) elSubtitleFreeEngine.checked = settings.subtitleUseFreeEngine !== false;
+  elShortcuts.checked = settings.shortcutsEnabled !== false;
+  elSlowRate.value = String(settings.slowPlaybackRate || 0.72);
+  toggleProviderFields();
+}
+
+function buildSettingsPatchFromForm() {
+  return {
+    aiProvider: elAiProvider.value,
+    subtitleUseFreeEngine: elSubtitleFreeEngine ? elSubtitleFreeEngine.checked : true,
+    geminiApiKey: elGeminiKey.value.trim(),
+    geminiModel: getSelectedGeminiModel(),
+    openaiBaseUrl: elOpenaiBase.value.trim() || 'https://api.openai.com/v1',
+    openaiApiKey: elOpenaiKey.value.trim(),
+    openaiModel: elOpenaiModel.value.trim() || 'gpt-4o-mini',
+    shortcutsEnabled: elShortcuts.checked,
+    slowPlaybackRate: Number(elSlowRate.value) || 0.72
+  };
+}
+
+elTestAiBtn.addEventListener('click', async () => {
+  const payload = buildSettingsPatchFromForm();
+  elTestAiBtn.disabled = true;
+  setStatusMessage('正在測試引擎連線…', 'info');
+  try {
+    const resp = await chrome.runtime.sendMessage({
+      type: 'TEST_AI_CONNECTION',
+      payload
+    });
+    if (resp?.ok) {
+      setStatusMessage(`連線成功 · 延遲 ${resp.latencyMs} ms ✓`, 'ok', 5000);
+    } else {
+      setStatusMessage(`連線失敗：${resp?.error || '未知錯誤'}`, 'err');
+    }
+  } catch (err) {
+    setStatusMessage(`連線測試失敗：${err?.message || String(err)}`, 'err');
+  } finally {
+    elTestAiBtn.disabled = false;
+  }
+});
+
+elSettingsForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const patch = buildSettingsPatchFromForm();
+  const resp = await chrome.runtime.sendMessage({ type: 'UPDATE_SETTINGS', payload: patch });
+  if (resp?.ok) {
+    settings = resp.settings;
+    setStatusMessage('設定已儲存 ✓', 'ok', 2500);
+  } else {
+    setStatusMessage(`儲存失敗：${resp?.error || '未知錯誤'}`, 'err');
+  }
+});
+
+// --- Live Updates from Service Worker ---
+
+chrome.runtime.onMessage.addListener((msg) => {
+  if (!msg || !msg.type) return;
+  if (msg.type === 'TRANSCRIPT_PUSH' && msg.payload) {
+    transcript = msg.payload;
+    activeCueIndex = msg.payload.activeIndex ?? -1;
+    renderTranscript();
+  } else if (msg.type === 'ACTIVE_CUE_PUSH') {
+    highlightActiveCueInTranscript(msg.activeIndex);
+  } else if (msg.type === 'VOCAB_UPDATED') {
+    loadVocab();
+  } else if (msg.type === 'SWITCH_SIDEPANEL_TAB' && msg.tab) {
+    switchTab(msg.tab);
+  }
+});
+
+async function loadVocab() {
+  const resp = await chrome.runtime.sendMessage({ type: 'GET_VOCAB' });
+  if (resp?.ok && Array.isArray(resp.vocab)) {
+    vocabList = resp.vocab;
+    renderVocab();
+    renderReview();
+  }
+}
+
+function applySupportLinks() {
+  const bmac = document.getElementById('link-bmac');
+  const portaly = document.getElementById('link-portaly');
+  const gh = document.getElementById('link-github');
+  if (bmac && SUPPORT_LINKS.buyMeACoffee) bmac.href = SUPPORT_LINKS.buyMeACoffee;
+  if (portaly && SUPPORT_LINKS.portaly) portaly.href = SUPPORT_LINKS.portaly;
+  if (gh && SUPPORT_LINKS.github) gh.href = SUPPORT_LINKS.github;
+}
+
+async function init() {
+  applySupportLinks();
+  const [settingsResp, vocabResp, transResp, tabResp] = await Promise.all([
+    chrome.runtime.sendMessage({ type: 'GET_SETTINGS' }),
+    chrome.runtime.sendMessage({ type: 'GET_VOCAB' }),
+    chrome.runtime.sendMessage({ type: 'GET_ACTIVE_TRANSCRIPT' }),
+    chrome.runtime.sendMessage({ type: 'CONSUME_SIDEPANEL_TAB' })
+  ]);
+
+  if (settingsResp?.ok && settingsResp.settings) {
+    settings = { ...DEFAULT_SETTINGS, ...settingsResp.settings };
+  }
+  if (vocabResp?.ok && Array.isArray(vocabResp.vocab)) {
+    vocabList = vocabResp.vocab;
+  }
+  if (transResp?.ok && transResp.transcript) {
+    transcript = transResp.transcript;
+    activeCueIndex = transcript.activeIndex ?? -1;
+  }
+
+  syncSettingsForm();
+  renderTranscript();
+  renderVocab();
+  renderReview();
+
+  if (tabResp?.ok && tabResp.tab && VALID_TABS.has(tabResp.tab)) {
+    switchTab(tabResp.tab);
+  }
+}
+
+init();

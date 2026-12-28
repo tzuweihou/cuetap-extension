@@ -1,0 +1,85 @@
+export const STORAGE_KEYS = {
+  SETTINGS: 'cuetap_settings',
+  VOCAB: 'cuetap_vocab',
+  TRANSCRIPT_SESSION: 'cuetap_active_transcript'
+};
+
+export const LEGACY_STORAGE_KEYS = {
+  SETTINGS: 'lingoglass_settings',
+  VOCAB: 'lingoglass_vocab'
+};
+
+export const DEFAULT_SETTINGS = {
+  enabled: true,
+  sourceLang: 'auto',
+  targetLang: 'zh-TW',
+  showTranslation: true,
+  hideNativeSubtitles: true,
+  theme: 'classic', // 'classic' | 'cinema' | 'amber' | 'custom'
+  customOrigColor: '#ffffff',
+  customTransColor: '#bae6fd',
+  customBgColor: '#0f172a',
+  customBgOpacity: 52,
+  customBlur: 20,
+  watchMode: 'normal', // 'normal' | 'auto-pause' | 'repeat' | 'listening'
+  fontSize: 22,
+  translationScale: 0.82,
+  autoPauseOnWordClick: true,
+  shortcutsEnabled: true,
+  slowPlaybackRate: 0.72,
+  aiProvider: 'free', // 'free' | 'gemini' | 'openai' | 'chrome-ai'
+  subtitleUseFreeEngine: true,
+  geminiApiKey: '',
+  geminiModel: 'gemini-3.5-flash-lite',
+  openaiApiKey: '',
+  openaiBaseUrl: 'https://api.openai.com/v1',
+  openaiModel: 'gpt-4o-mini'
+};
+
+export const TARGET_LANGUAGES = [
+  { code: 'zh-TW', label: '繁體中文' },
+  { code: 'zh-CN', label: '简体中文' },
+  { code: 'en', label: 'English' },
+  { code: 'ja', label: '日本語' },
+  { code: 'ko', label: '한국어' },
+  { code: 'es', label: 'Español' },
+  { code: 'fr', label: 'Français' },
+  { code: 'de', label: 'Deutsch' },
+  { code: 'vi', label: 'Tiếng Việt' },
+  { code: 'th', label: 'ไทย' }
+];
+
+export const SOURCE_LANGUAGES = [
+  { code: 'auto', label: '自動偵測' },
+  { code: 'en', label: 'English' },
+  { code: 'ja', label: '日本語' },
+  { code: 'ko', label: '한국어' },
+  { code: 'es', label: 'Español' },
+  { code: 'fr', label: 'Français' },
+  { code: 'de', label: 'Deutsch' },
+  { code: 'zh', label: '中文' },
+  { code: 'it', label: 'Italiano' },
+  { code: 'pt', label: 'Português' },
+  { code: 'ru', label: 'Русский' }
+];
+
+export const THEMES = [
+  { id: 'classic', label: '經典' },
+  { id: 'cinema', label: '影院' },
+  { id: 'amber', label: '暖夜' },
+  { id: 'custom', label: '自訂' }
+];
+
+export const WATCH_MODES = [
+  { id: 'normal', label: '一般', desc: '正常播放並顯示雙語字幕' },
+  { id: 'auto-pause', label: '每句暫停', desc: '每句台詞結束自動暫停，方便跟讀' },
+  { id: 'repeat', label: '單句循環', desc: '反覆播放目前這一句台詞' },
+  { id: 'listening', label: '聽力盲聽', desc: '預設遮蔽字幕，滑鼠移入時顯示' }
+];
+
+// Replace Buy Me a Coffee / Portaly URLs with your real links when ready
+export const SUPPORT_LINKS = {
+  buyMeACoffee: 'https://buymeacoffee.com/cuetap',
+  portaly: 'https://portaly.cc/cuetap',
+  github: 'https://github.com/tzuweihou/cuetap-extension'
+};

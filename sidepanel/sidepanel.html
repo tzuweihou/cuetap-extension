@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CueTap 學習中心</title>
+  <link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+  <header class="top-bar">
+    <div class="brand">
+      <img src="../icons/icon-48.png" alt="" width="24" height="24">
+      <div>
+        <h1>CueTap 學習中心</h1>
+      </div>
+    </div>
+    <button type="button" class="due-pill" id="due-pill" title="前往間隔重複記憶卡">0 張待複習</button>
+  </header>
+
+  <nav class="tabs" role="tablist" aria-label="學習中心分頁">
+    <button type="button" class="tab active" role="tab" aria-selected="true" data-tab="transcript">即時字幕</button>
+    <button type="button" class="tab" role="tab" aria-selected="false" data-tab="review">記憶卡</button>
+    <button type="button" class="tab" role="tab" aria-selected="false" data-tab="vocab">生字本</button>
+    <button type="button" class="tab" role="tab" aria-selected="false" data-tab="settings">AI 設定</button>
+  </nav>
+
+  <main class="panels">
+    <!-- Panel 1: Live Transcript -->
+    <section class="panel active" id="panel-transcript" role="tabpanel">
+      <div class="toolbar-row">
+        <div class="search-wrap">
+          <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"/>
+            <path d="m20 20-3.5-3.5"/>
+          </svg>
+          <input type="search" id="transcript-search" class="input has-icon" placeholder="搜尋台詞關鍵字…">
+        </div>
+        <button type="button" class="btn-secondary" id="btn-export-srt" title="匯出雙語 SRT">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="7 10 12 15 17 10"/>
+            <line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+          SRT
+        </button>
+        <button type="button" class="btn-secondary" id="btn-export-vtt" title="匯出雙語 VTT">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="7 10 12 15 17 10"/>
+            <line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+          VTT
+        </button>
+      </div>
+      <div class="meta-bar" id="transcript-meta">尚未偵測到播放中的影片字幕</div>
+      <div class="transcript-stage">
+        <div class="transcript-list" id="transcript-list"></div>
+        <button type="button" class="back-to-live-btn hidden" id="btn-back-to-live">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="12" y1="5" x2="12" y2="19"/>
+            <polyline points="19 12 12 19 5 12"/>
+          </svg>
+          回到目前台詞
+        </button>
+      </div>
+    </section>
+
+    <!-- Panel 2: SRS Flashcard Review -->
+    <section class="panel" id="panel-review" role="tabpanel">
+      <div class="review-wrap" id="review-wrap"></div>
+    </section>
+
+    <!-- Panel 3: Vocabulary List -->
+    <section class="panel" id="panel-vocab" role="tabpanel">
+      <div class="toolbar-row">
+        <div class="search-wrap">
+          <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"/>
+            <path d="m20 20-3.5-3.5"/>
+          </svg>
+          <input type="search" id="vocab-search" class="input has-icon" placeholder="搜尋已儲存單字或例句…">
+        </div>
+        <button type="button" class="btn-secondary" id="btn-export-anki" title="匯出 Anki CSV">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="7 10 12 15 17 10"/>
+            <line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+          Anki CSV
+        </button>
+      </div>
+      <div class="meta-bar" id="vocab-count">共 0 個單字</div>
+      <div class="vocab-list" id="vocab-list"></div>
+    </section>
+
+    <!-- Panel 4: AI & Playback Settings -->
+    <section class="panel" id="panel-settings" role="tabpanel">
+      <form id="settings-form" class="settings-form">
+        <div class="form-card">
+          <h2>AI 翻譯與文法解析引擎</h2>
+          <p class="hint">免費模式開箱即用雙語字幕與詞典。填入 Gemini / OpenAI 金鑰或啟用 Chrome 內建 AI 後，可解鎖上下文詞義與完整句子文法拆解。</p>
+
+          <label class="field-label" for="ai-provider">翻譯 / 解析來源</label>
+          <select id="ai-provider" class="input">
+            <option value="free">免費翻譯 + 英文詞典（免金鑰）</option>
+            <option value="gemini">Google Gemini API（推薦：語境＋文法）</option>
+            <option value="openai">OpenAI / 相容 API（GPT / DeepSeek / Ollama）</option>
+            <option value="chrome-ai">Chrome 內建 AI（LanguageModel，本機離線）</option>
+          </select>
+
+          <div id="gemini-fields" class="provider-fields hidden">
+            <div class="label-row">
+              <label class="field-label" for="gemini-key">Gemini API Key（僅存於本機）</label>
+              <a class="helper-link" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">免費取得金鑰 ↗</a>
+            </div>
+            <input type="password" id="gemini-key" class="input" placeholder="AIza..." autocomplete="off">
+
+            <label class="field-label" for="gemini-model-preset">Gemini 模型</label>
+            <select id="gemini-model-preset" class="input">
+              <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite（推薦 · 快速省額度）</option>
+              <option value="gemini-3.8-flash">gemini-3.8-flash（最高品質 · 深度語境）</option>
+              <option value="__custom__">自訂模型名稱…</option>
+            </select>
+            <input type="text" id="gemini-model-custom" class="input mt-sm hidden" placeholder="輸入自訂模型 ID（例如 gemini-3.5-flash-lite）">
+          </div>
+
+          <div id="openai-fields" class="provider-fields hidden">
+            <label class="field-label" for="openai-base">API Base URL</label>
+            <input type="url" id="openai-base" class="input" placeholder="https://api.openai.com/v1">
+            <label class="field-label" for="openai-key">API Key（僅存於本機）</label>
+            <input type="password" id="openai-key" class="input" placeholder="sk-..." autocomplete="off">
+            <label class="field-label" for="openai-model">模型名稱</label>
+            <input type="text" id="openai-model" class="input" placeholder="gpt-4o-mini">
+          </div>
+
+          <label class="toggle-row mt" id="hybrid-row">
+            <div class="toggle-text">
+              <strong>省額度混合模式（推薦）</strong>
+              <span>字幕批次翻譯用免費引擎，點擊單字與文法解析才使用 AI</span>
+            </div>
+            <input type="checkbox" id="subtitle-free-engine" class="mini-switch">
+          </label>
+        </div>
+
+        <div class="form-card">
+          <h2>播放與快捷鍵</h2>
+          <label class="toggle-row">
+            <div class="toggle-text">
+              <strong>啟用影片快捷鍵</strong>
+              <span>A 上句 · S 慢速 · D 下句 · R 重播 · E 切換翻譯</span>
+            </div>
+            <input type="checkbox" id="shortcuts-enabled" class="mini-switch">
+          </label>
+
+          <label class="field-label mt" for="slow-rate">慢速重播倍率（按 S 鍵）</label>
+          <select id="slow-rate" class="input">
+            <option value="0.5">0.5x</option>
+            <option value="0.65">0.65x</option>
+            <option value="0.72">0.72x（推薦）</option>
+            <option value="0.8">0.8x</option>
+          </select>
+        </div>
+
+        <div class="settings-actions">
+          <button type="button" class="btn-secondary" id="btn-test-ai">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+            </svg>
+            測試連線
+          </button>
+          <button type="submit" class="btn-primary">儲存設定</button>
+        </div>
+        <div class="save-msg" id="save-msg" aria-live="polite"></div>
+
+        <div class="form-card sponsor-card">
+          <div class="sponsor-head">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M17 8h1a4 4 0 1 1 0 8h-1"/>
+              <path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"/>
+              <line x1="6" y1="2" x2="6" y2="4"/>
+              <line x1="10" y1="2" x2="10" y2="4"/>
+              <line x1="14" y1="2" x2="14" y2="4"/>
+            </svg>
+            <h2>支持 CueTap 持續開發</h2>
+          </div>
+          <p class="hint">CueTap 免費開源、無廣告且不追蹤個資。如果對你學語言有幫助，歡迎請開發者喝杯咖啡，支持後續維護與新功能！</p>
+          <div class="sponsor-grid">
+            <a id="link-bmac" class="sponsor-btn bmac" href="https://buymeacoffee.com/cuetap" target="_blank" rel="noopener noreferrer">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M17 8h1a4 4 0 1 1 0 8h-1"/>
+                <path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"/>
+              </svg>
+              Buy Me a Coffee
+            </a>
+            <a id="link-portaly" class="sponsor-btn portaly" href="https://portaly.cc/cuetap" target="_blank" rel="noopener noreferrer">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/>
+              </svg>
+              Portaly 贊助
+            </a>
+          </div>
+          <a id="link-github" class="github-link" href="https://github.com/tzuweihou/cuetap-extension" target="_blank" rel="noopener noreferrer">GitHub 開源專案與問題回報 ↗</a>
+        </div>
+      </form>
+    </section>
+  </main>
+
+  <script type="module" src="sidepanel.js"></script>
+</body>
+</html>

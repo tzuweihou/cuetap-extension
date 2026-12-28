@@ -1,0 +1,285 @@
+import {
+  DEFAULT_SETTINGS,
+  SOURCE_LANGUAGES,
+  TARGET_LANGUAGES,
+  THEMES,
+  WATCH_MODES
+} from '../shared/constants.js';
+import { isDue } from '../shared/srs.js';
+
+let currentSettings = { ...DEFAULT_SETTINGS };
+
+const elEnabled = document.getElementById('toggle-enabled');
+const elSourceLang = document.getElementById('source-lang');
+const elTargetLang = document.getElementById('target-lang');
+const elPreviewBox = document.getElementById('preview-box');
+const elPreviewTrans = document.getElementById('preview-trans');
+const elThemeGroup = document.getElementById('theme-group');
+const elCustomPanel = document.getElementById('custom-theme-panel');
+const elCustomOrigColor = document.getElementById('custom-orig-color');
+const elCustomTransColor = document.getElementById('custom-trans-color');
+const elCustomBgColor = document.getElementById('custom-bg-color');
+const elCustomBgOpacity = document.getElementById('custom-bg-opacity');
+const elCustomBgOpacityVal = document.getElementById('custom-bg-opacity-val');
+const elCustomBlur = document.getElementById('custom-blur');
+const elCustomBlurVal = document.getElementById('custom-blur-val');
+const elModeGroup = document.getElementById('mode-group');
+const elFontSize = document.getElementById('font-size');
+const elFontSizeVal = document.getElementById('font-size-val');
+const elShowTrans = document.getElementById('show-translation');
+const elHideNative = document.getElementById('hide-native');
+const elAutoPause = document.getElementById('auto-pause-click');
+const elStatusDot = document.getElementById('status-dot');
+const elStatusText = document.getElementById('status-text');
+const elVocabStats = document.getElementById('vocab-stats');
+const elVocabStatsBtn = document.getElementById('vocab-stats-btn');
+const elOpenSidepanel = document.getElementById('open-sidepanel');
+
+function hexToRgb(hex) {
+  const clean = String(hex || '#0f172a').replace('#', '').trim();
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
+  const num = parseInt(full, 16);
+  if (!Number.isFinite(num)) return { r: 15, g: 23, b: 42 };
+  return { r: (num >> 16) & 255, g: (num >> 8) & 255, b: num & 255 };
+}
+
+function populateSelect(selectEl, items) {
+  for (const item of items) {
+    const opt = document.createElement('option');
+    opt.value = item.code;
+    opt.textContent = item.label;
+    selectEl.appendChild(opt);
+  }
+}
+
+function renderPills(container, items, activeId, onPick) {
+  while (container.firstChild) container.removeChild(container.firstChild);
+  for (const item of items) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = item.id === activeId ? 'pill active' : 'pill';
+    btn.textContent = item.label;
+    if (item.desc) btn.title = item.desc;
+    btn.addEventListener('click', () => onPick(item.id));
+    container.appendChild(btn);
+  }
+}
+
+async function savePatch(patch) {
+  currentSettings = { ...currentSettings, ...patch };
+  await chrome.runtime.sendMessage({ type: 'UPDATE_SETTINGS', payload: patch });
+  syncUI();
+}
+
+function updateLivePreview(resolvedTheme) {
+  if (!elPreviewBox) return;
+  elPreviewBox.dataset.theme = resolvedTheme;
+  const scaledSize = Math.max(10.5, Math.min(16, (currentSettings.fontSize || 22) * 0.59));
+  elPreviewBox.style.setProperty('--pv-size', `${scaledSize.toFixed(1)}px`);
+  elPreviewTrans.classList.toggle('hidden', !currentSettings.showTranslation);
+
+  const rgb = hexToRgb(currentSettings.customBgColor || '#0f172a');
+  const alpha = Math.max(0, Math.min(90, Number(currentSettings.customBgOpacity ?? 52))) / 100;
+  const blur = alpha === 0 ? 0 : Math.min(24, Number(currentSettings.customBlur ?? 20) * 0.7);
+  elPreviewBox.style.setProperty('--pv-bg', `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${alpha.toFixed(2)})`);
+  elPreviewBox.style.setProperty('--pv-border', alpha === 0 ? 'transparent' : 'rgba(255, 255, 255, 0.16)');
+  elPreviewBox.style.setProperty('--pv-blur', `${blur.toFixed(0)}px`);
+  elPreviewBox.style.setProperty('--pv-orig', currentSettings.customOrigColor || '#ffffff');
+  elPreviewBox.style.setProperty('--pv-trans', currentSettings.customTransColor || '#bae6fd');
+}
+
+function syncUI() {
+  elEnabled.checked = Boolean(currentSettings.enabled);
+  elSourceLang.value = currentSettings.sourceLang || 'auto';
+  elTargetLang.value = currentSettings.targetLang || 'zh-TW';
+  elFontSize.value = String(currentSettings.fontSize || 22);
+  elFontSizeVal.textContent = `${currentSettings.fontSize || 22}px`;
+  elShowTrans.checked = Boolean(currentSettings.showTranslation);
+  elHideNative.checked = Boolean(currentSettings.hideNativeSubtitles);
+  elAutoPause.checked = Boolean(currentSettings.autoPauseOnWordClick);
+
+  const resolvedTheme =
+    currentSettings.theme === 'comic' || currentSettings.theme === 'high-contrast'
+      ? 'amber'
+      : currentSettings.theme || 'classic';
+
+  renderPills(elThemeGroup, THEMES, resolvedTheme, (theme) => savePatch({ theme }));
+  renderPills(elModeGroup, WATCH_MODES, currentSettings.watchMode, (watchMode) =>
+    savePatch({ watchMode })
+  );
+
+  if (elCustomPanel) {
+    elCustomPanel.classList.toggle('hidden', resolvedTheme !== 'custom');
+    elCustomOrigColor.value = currentSettings.customOrigColor || '#ffffff';
+    elCustomTransColor.value = currentSettings.customTransColor || '#bae6fd';
+    elCustomBgColor.value = currentSettings.customBgColor || '#0f172a';
+    const op = currentSettings.customBgOpacity ?? 52;
+    const bl = currentSettings.customBlur ?? 20;
+    elCustomBgOpacity.value = String(op);
+    elCustomBgOpacityVal.textContent = `${op}%`;
+    elCustomBlur.value = String(bl);
+    elCustomBlurVal.textContent = `${bl}px`;
+  }
+
+  updateLivePreview(resolvedTheme);
+}
+
+async function openSidePanel(targetTab = '') {
+  if (targetTab) {
+    await chrome.runtime.sendMessage({ type: 'SET_SIDEPANEL_TAB', tab: targetTab });
+  }
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (tab?.windowId != null) {
+    await chrome.sidePanel.open({ windowId: tab.windowId });
+    window.close();
+  }
+}
+
+async function checkActiveTabStatus() {
+  try {
+    const resp = await chrome.runtime.sendMessage({ type: 'GET_ACTIVE_TRANSCRIPT' });
+    const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+
+    if (resp?.ok && resp.transcript && resp.transcript.tabId === activeTab?.id && resp.transcript.cues?.length) {
+      elStatusDot.classList.add('active');
+      elStatusText.textContent = `已連線 · ${resp.transcript.trackLabel || '字幕軌'}（${resp.transcript.cues.length} 句）`;
+      return;
+    }
+
+    if (activeTab?.id != null) {
+      const frameResp = await chrome.tabs
+        .sendMessage(activeTab.id, { type: 'GET_FRAME_STATUS' })
+        .catch(() => null);
+      if (frameResp?.hasVideo) {
+        elStatusDot.classList.add('active');
+        elStatusText.textContent = `已偵測影片 · ${frameResp.activeTrackLabel}`;
+        return;
+      }
+    }
+
+    elStatusDot.classList.remove('active');
+    elStatusText.textContent = '播放 YouTube 或任一有字幕影片即可啟用';
+  } catch {
+    elStatusText.textContent = '請於影音分頁播放影片以偵測字幕';
+  }
+}
+
+async function loadVocabStats() {
+  const resp = await chrome.runtime.sendMessage({ type: 'GET_VOCAB' });
+  if (resp?.ok && Array.isArray(resp.vocab)) {
+    const total = resp.vocab.length;
+    const due = resp.vocab.filter((c) => isDue(c)).length;
+    elVocabStats.textContent =
+      due > 0 ? `${due} 張待複習 · 共 ${total} 字` : `已存 ${total} 個單字`;
+  }
+}
+
+async function init() {
+  populateSelect(elSourceLang, SOURCE_LANGUAGES);
+  populateSelect(elTargetLang, TARGET_LANGUAGES);
+
+  const resp = await chrome.runtime.sendMessage({ type: 'GET_SETTINGS' });
+  if (resp?.ok && resp.settings) {
+    currentSettings = { ...DEFAULT_SETTINGS, ...resp.settings };
+  }
+  syncUI();
+
+  elEnabled.addEventListener('change', () => savePatch({ enabled: elEnabled.checked }));
+  elSourceLang.addEventListener('change', () => savePatch({ sourceLang: elSourceLang.value }));
+  elTargetLang.addEventListener('change', () => savePatch({ targetLang: elTargetLang.value }));
+  elFontSize.addEventListener('input', () => {
+    const val = Number(elFontSize.value);
+    elFontSizeVal.textContent = `${val}px`;
+    savePatch({ fontSize: val });
+  });
+  elShowTrans.addEventListener('change', () => savePatch({ showTranslation: elShowTrans.checked }));
+  elHideNative.addEventListener('change', () => savePatch({ hideNativeSubtitles: elHideNative.checked }));
+  elAutoPause.addEventListener('change', () =>
+    savePatch({ autoPauseOnWordClick: elAutoPause.checked })
+  );
+
+  if (elCustomOrigColor) {
+    elCustomOrigColor.addEventListener('input', () =>
+      savePatch({ customOrigColor: elCustomOrigColor.value })
+    );
+    elCustomTransColor.addEventListener('input', () =>
+      savePatch({ customTransColor: elCustomTransColor.value })
+    );
+    elCustomBgColor.addEventListener('input', () =>
+      savePatch({ customBgColor: elCustomBgColor.value })
+    );
+    elCustomBgOpacity.addEventListener('input', () => {
+      const val = Number(elCustomBgOpacity.value);
+      elCustomBgOpacityVal.textContent = `${val}%`;
+      savePatch({ customBgOpacity: val });
+    });
+    elCustomBlur.addEventListener('input', () => {
+      const val = Number(elCustomBlur.value);
+      elCustomBlurVal.textContent = `${val}px`;
+      savePatch({ customBlur: val });
+    });
+  }
+
+  elOpenSidepanel.addEventListener('click', () => openSidePanel());
+  elVocabStatsBtn?.addEventListener('click', () => openSidePanel('review'));
+  document.getElementById('btn-support-dev')?.addEventListener('click', () => openSidePanel('settings'));
+
+  const elResetBtn = document.getElementById('btn-reset-defaults');
+  let resetConfirmTimer = null;
+  let resetArmed = false;
+
+  if (elResetBtn) {
+    elResetBtn.addEventListener('click', async () => {
+      if (!resetArmed) {
+        resetArmed = true;
+        elResetBtn.classList.add('confirming');
+        elResetBtn.classList.remove('done');
+        elResetBtn.textContent = '確認還原？';
+        clearTimeout(resetConfirmTimer);
+        resetConfirmTimer = setTimeout(() => {
+          resetArmed = false;
+          elResetBtn.classList.remove('confirming');
+          elResetBtn.textContent = '還原預設';
+        }, 3500);
+        return;
+      }
+
+      clearTimeout(resetConfirmTimer);
+      resetArmed = false;
+      elResetBtn.classList.remove('confirming');
+
+      const resetPatch = {
+        enabled: DEFAULT_SETTINGS.enabled,
+        sourceLang: DEFAULT_SETTINGS.sourceLang,
+        targetLang: DEFAULT_SETTINGS.targetLang,
+        showTranslation: DEFAULT_SETTINGS.showTranslation,
+        hideNativeSubtitles: DEFAULT_SETTINGS.hideNativeSubtitles,
+        theme: DEFAULT_SETTINGS.theme,
+        customOrigColor: DEFAULT_SETTINGS.customOrigColor,
+        customTransColor: DEFAULT_SETTINGS.customTransColor,
+        customBgColor: DEFAULT_SETTINGS.customBgColor,
+        customBgOpacity: DEFAULT_SETTINGS.customBgOpacity,
+        customBlur: DEFAULT_SETTINGS.customBlur,
+        watchMode: DEFAULT_SETTINGS.watchMode,
+        fontSize: DEFAULT_SETTINGS.fontSize,
+        translationScale: DEFAULT_SETTINGS.translationScale,
+        autoPauseOnWordClick: DEFAULT_SETTINGS.autoPauseOnWordClick,
+        shortcutsEnabled: DEFAULT_SETTINGS.shortcutsEnabled,
+        slowPlaybackRate: DEFAULT_SETTINGS.slowPlaybackRate,
+        subtitleUseFreeEngine: DEFAULT_SETTINGS.subtitleUseFreeEngine
+      };
+
+      await savePatch(resetPatch);
+      elResetBtn.classList.add('done');
+      elResetBtn.textContent = '已還原 ✓';
+      setTimeout(() => {
+        elResetBtn.classList.remove('done');
+        elResetBtn.textContent = '還原預設';
+      }, 2000);
+    });
+  }
+
+  await Promise.all([checkActiveTabStatus(), loadVocabStats()]);
+}
+
+init();
