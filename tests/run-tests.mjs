@@ -151,8 +151,12 @@ assert.ok(overlayCode.includes('data-cuetap-native-caption'), 'Must tag dynamica
 assert.ok(!overlayCode.includes('.lg-toolbar:focus-within'), 'Must not trap toolbar visible via :focus-within');
 assert.ok(overlayCode.includes('scheduleToolbarHide'), 'Must implement idle auto-hide timer for toolbar');
 
-const { SUPPORT_LINKS } = await import('../shared/constants.js');
+const { DEFAULT_SETTINGS, SUPPORT_LINKS } = await import('../shared/constants.js');
+assert.equal(DEFAULT_SETTINGS.groqModel, 'openai/gpt-oss-20b', 'Default Groq model must be set');
 assert.ok(/^https:\/\//.test(SUPPORT_LINKS.buyMeACoffee), 'Buy Me a Coffee URL must be HTTPS');
 assert.ok(/^https:\/\//.test(SUPPORT_LINKS.portaly), 'Portaly URL must be HTTPS');
+
+const swCode = fs.readFileSync(path.join(ROOT, 'background/service-worker.js'), 'utf8');
+assert.ok(swCode.includes("https://api.groq.com/openai/v1"), 'Service worker must support native Groq endpoint');
 
 console.log('✅ All 12 CueTap verification suites passed!');

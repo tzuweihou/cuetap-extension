@@ -103,8 +103,9 @@
           <label class="field-label" for="ai-provider">翻譯 / 解析來源</label>
           <select id="ai-provider" class="input">
             <option value="free">免費翻譯 + 英文詞典（免金鑰）</option>
-            <option value="gemini">Google Gemini API（推薦：語境＋文法）</option>
-            <option value="openai">OpenAI / 相容 API（GPT / DeepSeek / Ollama）</option>
+            <option value="gemini">Google Gemini API（推薦：繁中／日韓語境）</option>
+            <option value="groq">GroqCloud API（免費免綁卡 · 極速回應）</option>
+            <option value="openai">OpenAI / 自訂相容 API（OpenRouter / Ollama）</option>
             <option value="chrome-ai">Chrome 內建 AI（LanguageModel，本機離線）</option>
           </select>
 
@@ -122,6 +123,22 @@
               <option value="__custom__">自訂模型名稱…</option>
             </select>
             <input type="text" id="gemini-model-custom" class="input mt-sm hidden" placeholder="輸入自訂模型 ID（例如 gemini-3.5-flash-lite）">
+          </div>
+
+          <div id="groq-fields" class="provider-fields hidden">
+            <div class="label-row">
+              <label class="field-label" for="groq-key">Groq API Key（僅存於本機）</label>
+              <a class="helper-link" href="https://console.groq.com/keys" target="_blank" rel="noopener noreferrer">免費取得金鑰 ↗</a>
+            </div>
+            <input type="password" id="groq-key" class="input" placeholder="gsk_..." autocomplete="off">
+
+            <label class="field-label" for="groq-model-preset">Groq 模型（已自動套用端點）</label>
+            <select id="groq-model-preset" class="input">
+              <option value="openai/gpt-oss-20b">openai/gpt-oss-20b（推薦 · 極速免費）</option>
+              <option value="openai/gpt-oss-120b">openai/gpt-oss-120b（高階 · 深度文法）</option>
+              <option value="__custom__">自訂模型名稱…</option>
+            </select>
+            <input type="text" id="groq-model-custom" class="input mt-sm hidden" placeholder="輸入 Groq 模型 ID（例如 openai/gpt-oss-20b）">
           </div>
 
           <div id="openai-fields" class="provider-fields hidden">

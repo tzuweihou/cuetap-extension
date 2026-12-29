@@ -158,6 +158,53 @@ function extractJsonObject(rawText) {
   return JSON.parse(candidate.slice(start, end + 1));
 }
 
+function hasAiConfigured(settings) {
+  return (
+    (settings.aiProvider === 'gemini' && Boolean(settings.geminiApiKey)) ||
+    (settings.aiProvider === 'groq' && Boolean(settings.groqApiKey)) ||
+    (settings.aiProvider === 'openai' && Boolean(settings.openaiApiKey)) ||
+    settings.aiProvider === 'chrome-ai'
+  );
+}
+
+async function callOpenAICompatibleJson({ baseUrl, apiKey, model, prompt, providerLabel = 'OpenAI' }) {
+  const base = String(baseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '');
+  const send = async (useJsonFormat) => {
+    const body = {
+      model,
+      temperature: 0.2,
+      messages: [
+        { role: 'system', content: 'You are a concise, accurate bilingual language tutor. Always respond with valid JSON only.' },
+        { role: 'user', content: prompt }
+      ]
+    };
+    if (useJsonFormat) {
+      body.response_format = { type: 'json_object' };
+    }
+    return fetch(`${base}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey.trim()}`
+      },
+      body: JSON.stringify(body)
+    });
+  };
+
+  let resp = await send(true);
+  if (resp.status === 400) {
+    // Some OpenAI-compatible models (e.g. OpenRouter free models) reject response_format
+    resp = await send(false);
+  }
+  if (!resp.ok) {
+    const errText = await resp.text();
+    throw new Error(`${providerLabel} API ${resp.status}: ${errText.slice(0, 160)}`);
+  }
+  const json = await resp.json();
+  const text = json?.choices?.[0]?.message?.content || '';
+  return extractJsonObject(text);
+}
+
 async function callAIJson(prompt, settings) {
   if (settings.aiProvider === 'gemini' && settings.geminiApiKey) {
     const model = settings.geminiModel || 'gemini-3.5-flash-lite';
@@ -181,37 +228,35 @@ async function callAIJson(prompt, settings) {
     return extractJsonObject(text);
   }
 
-  if (settings.aiProvider === 'openai' && settings.openaiApiKey) {
-    const base = (settings.openaiBaseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '');
-    const resp = await fetch(`${base}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${settings.openaiApiKey.trim()}`
-      },
-      body: JSON.stringify({
-        model: settings.openaiModel || 'gpt-4o-mini',
-        temperature: 0.2,
-        response_format: { type: 'json_object' },
-        messages: [
-          { role: 'system', content: 'You are a concise, accurate bilingual language tutor. Always respond with valid JSON only.' },
-          { role: 'user', content: prompt }
-        ]
-      })
+  if (settings.aiProvider === 'groq' && settings.groqApiKey) {
+    return callOpenAICompatibleJson({
+      baseUrl: 'https://api.groq.com/openai/v1',
+      apiKey: settings.groqApiKey,
+      model: settings.groqModel || 'openai/gpt-oss-20b',
+      prompt,
+      providerLabel: 'Groq'
     });
-    if (!resp.ok) {
-      const errText = await resp.text();
-      throw new Error(`OpenAI API ${resp.status}: ${errText.slice(0, 160)}`);
-    }
-    const json = await resp.json();
-    const text = json?.choices?.[0]?.message?.content || '';
-    return extractJsonObject(text);
   }
 
-  if (settings.aiProvider === 'chrome-ai' && typeof globalThis.LanguageModel !== 'undefined') {
+  if (settings.aiProvider === 'openai' && settings.openaiApiKey) {
+    return callOpenAICompatibleJson({
+      baseUrl: settings.openaiBaseUrl || 'https://api.openai.com/v1',
+      apiKey: settings.openaiApiKey,
+      model: settings.openaiModel || 'gpt-4o-mini',
+      prompt,
+      providerLabel: 'OpenAI'
+    });
+  }
+
+  if (settings.aiProvider === 'chrome-ai') {
+    if (typeof globalThis.LanguageModel === 'undefined') {
+      throw new Error(
+        '目前瀏覽器未啟用 Chrome 內建 AI（Edge 不支援；Chrome 需開啟 Prompt API 實驗旗標並下載本機模型），建議改用免費的 Groq 或 Gemini API'
+      );
+    }
     const availability = await globalThis.LanguageModel.availability();
     if (availability === 'unavailable') {
-      throw new Error('Chrome Built-in LanguageModel is unavailable on this device');
+      throw new Error('此裝置不支援 Chrome 內建 AI（需求約 4GB 顯存與 22GB 可用硬碟空間），建議改用免費的 Groq 或 Gemini API');
     }
     const session = await globalThis.LanguageModel.create({
       systemPrompt: 'You are a concise language tutor. Respond with valid JSON only.'
@@ -234,11 +279,7 @@ async function translateBatchWithSettings(texts, settings) {
   const cache = await getTranslationCache();
   const targetLang = settings.targetLang || 'zh-TW';
   const sourceLang = settings.sourceLang || 'auto';
-  const hasAiConfigured =
-    (settings.aiProvider === 'gemini' && settings.geminiApiKey) ||
-    (settings.aiProvider === 'openai' && settings.openaiApiKey) ||
-    settings.aiProvider === 'chrome-ai';
-  const useAiForSubs = hasAiConfigured && !settings.subtitleUseFreeEngine;
+  const useAiForSubs = hasAiConfigured(settings) && !settings.subtitleUseFreeEngine;
   const modeTag = useAiForSubs ? settings.aiProvider : 'free';
 
   const output = {};
@@ -361,11 +402,7 @@ async function handleLookupWord(payload) {
   };
 
   // Enrich with true context-aware AI lookup if configured
-  if (
-    (settings.aiProvider === 'gemini' && settings.geminiApiKey) ||
-    (settings.aiProvider === 'openai' && settings.openaiApiKey) ||
-    settings.aiProvider === 'chrome-ai'
-  ) {
+  if (hasAiConfigured(settings)) {
     try {
       const prompt = `Explain the word/phrase "${word}" specifically in the context of this subtitle sentence: "${sentence}".
 Target explanation language: ${targetLang}.
@@ -406,10 +443,7 @@ async function handleAnalyzeGrammar(payload) {
   const targetLang = settings.targetLang || 'zh-TW';
   if (!sentence) return { error: 'Empty sentence' };
 
-  const hasAI =
-    (settings.aiProvider === 'gemini' && settings.geminiApiKey) ||
-    (settings.aiProvider === 'openai' && settings.openaiApiKey) ||
-    settings.aiProvider === 'chrome-ai';
+  const hasAI = hasAiConfigured(settings);
 
   if (hasAI) {
     try {
@@ -719,6 +753,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           }
           if (testSettings.aiProvider === 'gemini' && !testSettings.geminiApiKey) {
             sendResponse({ ok: false, error: '請先填入 Gemini API Key' });
+            return;
+          }
+          if (testSettings.aiProvider === 'groq' && !testSettings.groqApiKey) {
+            sendResponse({ ok: false, error: '請先填入 Groq API Key' });
             return;
           }
           if (testSettings.aiProvider === 'openai' && !testSettings.openaiApiKey) {

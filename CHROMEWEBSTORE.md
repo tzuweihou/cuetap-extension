@@ -129,6 +129,7 @@ AI 語境翻譯與整句文法解析 — 開箱即享免費雙語翻譯與基礎
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
+| 1.3.3 | 2026-12-29 | 側欄 AI 設定新增 GroqCloud 免費免綁卡一鍵預設選項（直達金鑰連結與推薦模型）、OpenAI 相容端點自動降級 JSON 容錯、以及清楚的 Chrome 內建 AI 未啟用錯誤提示 | Draft |
 | 1.3.2 | 2026-12-28 | 修正工具列點擊後被 focus-within 鎖死不隱藏、新增滑鼠靜止 2.2 秒與跨 iframe 移出自動淡出、支援 Esc 鍵關閉抽屜與詞典彈窗 | Draft |
 | 1.3.1 | 2026-12-28 | 強化原生字幕自動隱藏（取消勾選即時還原 textTracks、監聽 track change、補齊 WebKit 容器與主流播放器選擇器、自動隱藏第三方 DOM 字幕）並加入 Buy Me a Coffee / Portaly 贊助入口 | Draft |
 | 1.3.0 | 2026-12-28 | 商業級 UI/UX 全面升級：CueTap 品牌色系與 SVG 圖示統一、精簡浮動工具列與「更多」抽屜、Micro HUD 回饋、彈出視窗即時預覽與開關、側欄智慧跟隨逐字稿、SRS 記憶卡進度條／例句標示／鍵盤捷徑、AI Studio 金鑰直達與即時連線測試 | Draft |

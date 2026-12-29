@@ -2,6 +2,7 @@ import { DEFAULT_SETTINGS, SUPPORT_LINKS } from '../shared/constants.js';
 import { isDue, previewIntervals } from '../shared/srs.js';
 
 const PRESET_GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'];
+const PRESET_GROQ_MODELS = ['openai/gpt-oss-20b', 'openai/gpt-oss-120b'];
 const VALID_TABS = new Set(['transcript', 'review', 'vocab', 'settings']);
 
 let transcript = null;
@@ -31,10 +32,14 @@ const elVocabList = document.getElementById('vocab-list');
 
 const elAiProvider = document.getElementById('ai-provider');
 const elGeminiFields = document.getElementById('gemini-fields');
+const elGroqFields = document.getElementById('groq-fields');
 const elOpenaiFields = document.getElementById('openai-fields');
 const elGeminiKey = document.getElementById('gemini-key');
 const elGeminiModelPreset = document.getElementById('gemini-model-preset');
 const elGeminiModelCustom = document.getElementById('gemini-model-custom');
+const elGroqKey = document.getElementById('groq-key');
+const elGroqModelPreset = document.getElementById('groq-model-preset');
+const elGroqModelCustom = document.getElementById('groq-model-custom');
 const elOpenaiBase = document.getElementById('openai-base');
 const elOpenaiKey = document.getElementById('openai-key');
 const elOpenaiModel = document.getElementById('openai-model');
@@ -656,9 +661,17 @@ function getSelectedGeminiModel() {
   return elGeminiModelPreset.value || 'gemini-3.5-flash-lite';
 }
 
+function getSelectedGroqModel() {
+  if (elGroqModelPreset.value === '__custom__') {
+    return elGroqModelCustom.value.trim() || 'openai/gpt-oss-20b';
+  }
+  return elGroqModelPreset.value || 'openai/gpt-oss-20b';
+}
+
 function toggleProviderFields() {
   const p = elAiProvider.value;
   elGeminiFields.classList.toggle('hidden', p !== 'gemini');
+  elGroqFields.classList.toggle('hidden', p !== 'groq');
   elOpenaiFields.classList.toggle('hidden', p !== 'openai');
   if (elHybridRow) elHybridRow.classList.toggle('hidden', p === 'free');
 }
@@ -668,8 +681,14 @@ function toggleGeminiCustomInput() {
   elGeminiModelCustom.classList.toggle('hidden', !isCustom);
 }
 
+function toggleGroqCustomInput() {
+  const isCustom = elGroqModelPreset.value === '__custom__';
+  elGroqModelCustom.classList.toggle('hidden', !isCustom);
+}
+
 elAiProvider.addEventListener('change', toggleProviderFields);
 elGeminiModelPreset.addEventListener('change', toggleGeminiCustomInput);
+elGroqModelPreset.addEventListener('change', toggleGroqCustomInput);
 
 function syncSettingsForm() {
   elAiProvider.value = settings.aiProvider || 'free';
@@ -684,6 +703,17 @@ function syncSettingsForm() {
     elGeminiModelCustom.value = savedModel;
   }
   toggleGeminiCustomInput();
+
+  elGroqKey.value = settings.groqApiKey || '';
+  const savedGroqModel = settings.groqModel || 'openai/gpt-oss-20b';
+  if (PRESET_GROQ_MODELS.includes(savedGroqModel)) {
+    elGroqModelPreset.value = savedGroqModel;
+    elGroqModelCustom.value = '';
+  } else {
+    elGroqModelPreset.value = '__custom__';
+    elGroqModelCustom.value = savedGroqModel;
+  }
+  toggleGroqCustomInput();
 
   elOpenaiBase.value = settings.openaiBaseUrl || 'https://api.openai.com/v1';
   elOpenaiKey.value = settings.openaiApiKey || '';
@@ -700,6 +730,8 @@ function buildSettingsPatchFromForm() {
     subtitleUseFreeEngine: elSubtitleFreeEngine ? elSubtitleFreeEngine.checked : true,
     geminiApiKey: elGeminiKey.value.trim(),
     geminiModel: getSelectedGeminiModel(),
+    groqApiKey: elGroqKey.value.trim(),
+    groqModel: getSelectedGroqModel(),
     openaiBaseUrl: elOpenaiBase.value.trim() || 'https://api.openai.com/v1',
     openaiApiKey: elOpenaiKey.value.trim(),
     openaiModel: elOpenaiModel.value.trim() || 'gpt-4o-mini',

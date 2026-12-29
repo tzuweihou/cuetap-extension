@@ -27,10 +27,12 @@ export const DEFAULT_SETTINGS = {
   autoPauseOnWordClick: true,
   shortcutsEnabled: true,
   slowPlaybackRate: 0.72,
-  aiProvider: 'free', // 'free' | 'gemini' | 'openai' | 'chrome-ai'
+  aiProvider: 'free', // 'free' | 'gemini' | 'groq' | 'openai' | 'chrome-ai'
   subtitleUseFreeEngine: true,
   geminiApiKey: '',
   geminiModel: 'gemini-3.5-flash-lite',
+  groqApiKey: '',
+  groqModel: 'openai/gpt-oss-20b',
   openaiApiKey: '',
   openaiBaseUrl: 'https://api.openai.com/v1',
   openaiModel: 'gpt-4o-mini'
