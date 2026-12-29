@@ -28,6 +28,7 @@ const elFontSize = document.getElementById('font-size');
 const elFontSizeVal = document.getElementById('font-size-val');
 const elShowTrans = document.getElementById('show-translation');
 const elHideNative = document.getElementById('hide-native');
+const elAutoPauseHover = document.getElementById('auto-pause-hover');
 const elAutoPause = document.getElementById('auto-pause-click');
 const elStatusDot = document.getElementById('status-dot');
 const elStatusText = document.getElementById('status-text');
@@ -96,6 +97,7 @@ function syncUI() {
   elFontSizeVal.textContent = `${currentSettings.fontSize || 22}px`;
   elShowTrans.checked = Boolean(currentSettings.showTranslation);
   elHideNative.checked = Boolean(currentSettings.hideNativeSubtitles);
+  if (elAutoPauseHover) elAutoPauseHover.checked = Boolean(currentSettings.autoPauseOnSubtitleHover);
   elAutoPause.checked = Boolean(currentSettings.autoPauseOnWordClick);
 
   const resolvedTheme =
@@ -194,6 +196,9 @@ async function init() {
   });
   elShowTrans.addEventListener('change', () => savePatch({ showTranslation: elShowTrans.checked }));
   elHideNative.addEventListener('change', () => savePatch({ hideNativeSubtitles: elHideNative.checked }));
+  elAutoPauseHover?.addEventListener('change', () =>
+    savePatch({ autoPauseOnSubtitleHover: elAutoPauseHover.checked })
+  );
   elAutoPause.addEventListener('change', () =>
     savePatch({ autoPauseOnWordClick: elAutoPause.checked })
   );
@@ -264,6 +269,7 @@ async function init() {
         fontSize: DEFAULT_SETTINGS.fontSize,
         translationScale: DEFAULT_SETTINGS.translationScale,
         autoPauseOnWordClick: DEFAULT_SETTINGS.autoPauseOnWordClick,
+        autoPauseOnSubtitleHover: DEFAULT_SETTINGS.autoPauseOnSubtitleHover,
         shortcutsEnabled: DEFAULT_SETTINGS.shortcutsEnabled,
         slowPlaybackRate: DEFAULT_SETTINGS.slowPlaybackRate,
         subtitleUseFreeEngine: DEFAULT_SETTINGS.subtitleUseFreeEngine

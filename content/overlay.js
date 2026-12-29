@@ -61,6 +61,7 @@
     fontSize: 22,
     translationScale: 0.82,
     autoPauseOnWordClick: true,
+    autoPauseOnSubtitleHover: true,
     shortcutsEnabled: true,
     slowPlaybackRate: 0.72,
     aiProvider: 'free'
@@ -79,6 +80,8 @@
   let slowReplayTargetEnd = null;
   let normalPlaybackRateBeforeSlow = 1;
   let pausedByPopover = false;
+  let pausedByHover = false;
+  let hoverResumeTimer = null;
   let popoverPauseGuardUntil = 0;
   let bottomOffsetPct = 8; // draggable vertical offset from bottom (percentage)
   let isWebFullscreen = false;
@@ -789,6 +792,7 @@
         return;
       }
       if (pausedByPopover) pausedByPopover = false;
+      if (pausedByHover) pausedByHover = false;
     });
 
     if (
@@ -1338,6 +1342,27 @@
         margin-bottom: 9px;
         line-height: 1.52;
       }
+      .lg-grammar-sentence-row {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 8px 10px;
+        margin-bottom: 10px;
+        border-radius: 12px;
+        background: rgba(255, 255, 255, 0.06);
+        border: 1px solid rgba(255, 255, 255, 0.11);
+      }
+      .lg-grammar-sentence-text {
+        flex: 1;
+        font-size: 13.5px;
+        color: #f8fafc;
+        line-height: 1.5;
+        word-break: break-word;
+      }
+      .lg-grammar-sentence-row .lg-icon-btn {
+        flex-shrink: 0;
+      }
       .lg-pop-section-title {
         font-size: 11px;
         font-weight: 700;
@@ -1660,6 +1685,49 @@
       scheduleToolbarHide(idleDelayMs);
     }
 
+    function pauseVideoForHover() {
+      if (!settings.enabled || !settings.autoPauseOnSubtitleHover) return;
+      if (subBox.classList.contains('empty')) return;
+      clearTimeout(hoverResumeTimer);
+      if (!activeVideo || !activeVideo.isConnected) {
+        activeVideo = findBestVideo();
+      }
+      const videos = Array.from(document.querySelectorAll('video'));
+      let didPause = false;
+      for (const v of videos) {
+        if (!v.paused) {
+          v.pause();
+          didPause = true;
+          activeVideo = v;
+        }
+      }
+      if (didPause) {
+        pausedByHover = true;
+      }
+    }
+
+    function resumeVideoFromHoverNow() {
+      clearTimeout(hoverResumeTimer);
+      if (!pausedByHover || isToolbarLockedOpen()) return;
+      pausedByHover = false;
+      if (activeVideo && activeVideo.paused) {
+        activeVideo.play().catch(() => {});
+      }
+    }
+
+    function scheduleHoverResume(delayMs = 220) {
+      clearTimeout(hoverResumeTimer);
+      if (!pausedByHover || isToolbarLockedOpen()) return;
+      hoverResumeTimer = setTimeout(() => {
+        if (pausedByHover && !isToolbarLockedOpen()) {
+          pausedByHover = false;
+          if (activeVideo && activeVideo.paused) {
+            activeVideo.play().catch(() => {});
+          }
+        }
+      }, delayMs);
+    }
+
     function onSurfaceLeave() {
       clearTimeout(toolbarLeaveTimer);
       if (isToolbarLockedOpen()) return;
@@ -1668,6 +1736,7 @@
           container.classList.remove('bar-visible');
         }
       }, 220);
+      scheduleHoverResume(220);
     }
 
     let lastPointerRevealAt = 0;
@@ -1682,8 +1751,12 @@
 
     for (const surface of [subBox, toolbar, moreMenu, popover]) {
       surface.addEventListener('pointerenter', () => {
+        clearTimeout(hoverResumeTimer);
         lastPointerRevealAt = Date.now();
         revealToolbar(2200);
+        if (surface === subBox) {
+          pauseVideoForHover();
+        }
       });
       surface.addEventListener('pointermove', onSurfacePointerMove, { passive: true });
       surface.addEventListener('pointerleave', onSurfaceLeave);
@@ -1713,9 +1786,13 @@
       if (!isToolbarLockedOpen()) scheduleToolbarHide(1800);
     });
 
-    // Clear stuck hover state when cursor exits an embedded iframe or browser window
-    document.addEventListener('mouseleave', hideToolbarNow);
-    window.addEventListener('blur', hideToolbarNow);
+    // Clear stuck hover state & resume hover-paused video when cursor exits an embedded iframe or window
+    const onWindowExit = () => {
+      hideToolbarNow();
+      resumeVideoFromHoverNow();
+    };
+    document.addEventListener('mouseleave', onWindowExit);
+    window.addEventListener('blur', onWindowExit);
 
     // Drag vertical positioning
     let startY = 0;
@@ -2258,6 +2335,13 @@
   // --- Lookup & Grammar Popover ---
 
   function pauseVideoForPopover() {
+    clearTimeout(hoverResumeTimer);
+    if (pausedByHover) {
+      pausedByHover = false;
+      pausedByPopover = true;
+      popoverPauseGuardUntil = Date.now() + 350;
+      return;
+    }
     if (!settings.autoPauseOnWordClick) return;
     if (!activeVideo || !activeVideo.isConnected) {
       activeVideo = findBestVideo();
@@ -2440,6 +2524,23 @@
     }
   }
 
+  function createGrammarSentenceRow(sentence) {
+    const row = createEl('div', 'lg-grammar-sentence-row');
+    row.appendChild(createEl('div', 'lg-grammar-sentence-text', sentence));
+    const speakBtn = createEl('button', 'lg-icon-btn icon-only');
+    speakBtn.type = 'button';
+    speakBtn.title = '朗讀整句';
+    speakBtn.setAttribute('aria-label', '朗讀整句');
+    speakBtn.appendChild(createSvgIcon('volume', 14));
+    speakBtn.addEventListener('click', () => {
+      const track = getActiveTrack();
+      const langHint = settings.sourceLang !== 'auto' ? settings.sourceLang : track?.lang || 'auto';
+      speakText(sentence, langHint);
+    });
+    row.appendChild(speakBtn);
+    return row;
+  }
+
   async function openGrammarPopover(sentence) {
     if (!ui?.popover) return;
     if (ui.moreMenu) {
@@ -2461,11 +2562,8 @@
     closeBtn.addEventListener('click', closePopover);
     header.append(titleWrap, closeBtn);
 
-    ui.popover.append(
-      header,
-      createEl('div', 'lg-pop-note', sentence),
-      createSkeletonLoader()
-    );
+    const sentenceRow = createGrammarSentenceRow(sentence);
+    ui.popover.append(header, sentenceRow, createSkeletonLoader());
 
     const resp = await sendRuntimeMessage({
       type: 'ANALYZE_GRAMMAR',
@@ -2474,7 +2572,7 @@
 
     clearEl(ui.popover);
     ui.popover.appendChild(header);
-    ui.popover.appendChild(createEl('div', 'lg-pop-note', sentence));
+    ui.popover.appendChild(sentenceRow);
 
     if (!resp?.ok || !resp.result || resp.result.error) {
       ui.popover.appendChild(

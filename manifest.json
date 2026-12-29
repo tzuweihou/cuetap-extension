@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "CueTap — 雙語字幕與 AI 語境學習",
   "short_name": "CueTap",
-  "version": "1.3.4",
+  "version": "1.3.5",
   "description": "在 YouTube 與各式有字幕影音網站顯示霧面雙語字幕，點擊單字自動暫停查語境翻譯、AI 文法解析、間隔重複記憶卡與全視窗模式。",
   "icons": {
     "16": "icons/icon-16.png",

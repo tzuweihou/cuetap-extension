@@ -153,6 +153,7 @@ assert.ok(overlayCode.includes('scheduleToolbarHide'), 'Must implement idle auto
 
 const { DEFAULT_SETTINGS, SUPPORT_LINKS } = await import('../shared/constants.js');
 assert.equal(DEFAULT_SETTINGS.groqModel, 'openai/gpt-oss-20b', 'Default Groq model must be set');
+assert.equal(DEFAULT_SETTINGS.autoPauseOnSubtitleHover, true, 'Default hover-pause must be enabled');
 assert.ok(/^https:\/\//.test(SUPPORT_LINKS.buyMeACoffee), 'Buy Me a Coffee URL must be HTTPS');
 assert.ok(/^https:\/\//.test(SUPPORT_LINKS.portaly), 'Portaly URL must be HTTPS');
 
@@ -164,5 +165,6 @@ const spCode = fs.readFileSync(path.join(ROOT, 'sidepanel/sidepanel.js'), 'utf8'
 assert.ok(spCode.includes('configureChromeAiOption'), 'Side panel must hide chrome-ai on unsupported browsers like Edge');
 assert.ok(spCode.includes('renderedCueNodes'), 'Side panel must incrementally patch transcript translations');
 assert.ok(overlayCode.includes('scheduleVideoScan') && overlayCode.includes('scheduleDomScan'), 'Overlay observers must be throttled');
+assert.ok(overlayCode.includes('pauseVideoForHover') && overlayCode.includes('createGrammarSentenceRow'), 'Overlay must support hover-pause and grammar sentence TTS');
 
 console.log('✅ All 12 CueTap verification suites passed!');

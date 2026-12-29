@@ -25,6 +25,7 @@ export const DEFAULT_SETTINGS = {
   fontSize: 22,
   translationScale: 0.82,
   autoPauseOnWordClick: true,
+  autoPauseOnSubtitleHover: true,
   shortcutsEnabled: true,
   slowPlaybackRate: 0.72,
   aiProvider: 'free', // 'free' | 'gemini' | 'groq' | 'openai' | 'chrome-ai'
