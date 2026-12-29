@@ -1,19 +1,37 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1200" width="1200" height="1200">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <defs>
-    <clipPath id="botPill">
-      <rect x="335" y="556" width="390" height="88" rx="44"/>
+    <linearGradient id="bgGrad" x1="15%" y1="10%" x2="85%" y2="92%">
+      <stop offset="0%" stop-color="#60A5FA"/>
+      <stop offset="50%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#1D5FD8"/>
+    </linearGradient>
+    <linearGradient id="foldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#144BB8" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#1967D2" stop-opacity="0.28"/>
+    </linearGradient>
+    <linearGradient id="rimGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34"/>
+      <stop offset="36%" stop-color="#FFFFFF" stop-opacity="0.0"/>
+    </linearGradient>
+    <linearGradient id="goldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FDE047"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+    <linearGradient id="greenGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4ADE80"/>
+      <stop offset="100%" stop-color="#22A04A"/>
+    </linearGradient>
+    <filter id="pillShadow" x="-15%" y="-25%" width="130%" height="170%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#0D3685" flood-opacity="0.28"/>
+    </filter>
+    <clipPath id="bubbleClip">
+      <path d="M 366 94 L 658 94 C 815 94 942 221 942 378 L 942 512 C 942 669 815 796 658 796 L 344 796 L 154 928 C 120 952 82 928 82 886 L 82 378 C 82 221 209 94 366 94 Z"/>
     </clipPath>
   </defs>
-  <!-- Main Google Blue rounded speech bubble + tail -->
-  <rect x="115" y="155" width="970" height="700" rx="315" fill="#4285F4"/>
-  <path d="M178 690 L178 1008 A34 34 0 0 0 232 1035 L445 855 L445 690 Z" fill="#4285F4"/>
-  <!-- Signature darker cobalt fold -->
-  <polygon points="178,855 445,855 349,927" fill="#1967D2"/>
-  <!-- Top subtitle bar (White) -->
-  <rect x="335" y="378" width="540" height="88" rx="44" fill="#FFFFFF"/>
-  <!-- Bottom subtitle bar (Yellow / Green color-block split) -->
-  <g clip-path="url(#botPill)">
-    <rect x="335" y="556" width="195" height="88" fill="#FBBC04"/>
-    <rect x="530" y="556" width="195" height="88" fill="#34A853"/>
-  </g>
+  <path d="M 366 94 L 658 94 C 815 94 942 221 942 378 L 942 512 C 942 669 815 796 658 796 L 344 796 L 154 928 C 120 952 82 928 82 886 L 82 378 C 82 221 209 94 366 94 Z" fill="url(#bgGrad)"/>
+  <path d="M 366 94 L 658 94 C 815 94 942 221 942 378 L 942 512 C 942 669 815 796 658 796 L 344 796 L 154 928 C 120 952 82 928 82 886 L 82 378 C 82 221 209 94 366 94 Z" fill="none" stroke="url(#rimGrad)" stroke-width="10" clip-path="url(#bubbleClip)"/>
+  <path d="M 82 796 L 344 796 L 244 866 Z" fill="url(#foldGrad)" clip-path="url(#bubbleClip)"/>
+  <rect x="244" y="314" width="546" height="110" rx="55" fill="#FFFFFF" filter="url(#pillShadow)"/>
+  <rect x="244" y="492" width="202" height="110" rx="55" fill="url(#goldGrad)" filter="url(#pillShadow)"/>
+  <rect x="482" y="492" width="252" height="110" rx="55" fill="url(#greenGrad)" filter="url(#pillShadow)"/>
 </svg>
