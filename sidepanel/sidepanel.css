@@ -290,6 +290,8 @@ select.input {
   padding: 9px 11px;
   color: var(--text);
   cursor: pointer;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 64px;
   transition: border-color 0.15s ease, background 0.15s ease;
 }
 
@@ -507,6 +509,8 @@ mark.fc-hl {
   display: flex;
   flex-direction: column;
   gap: 5px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
   transition: border-color 0.15s ease;
 }
 .vocab-card:hover { border-color: rgba(138, 180, 248, 0.28); }
@@ -613,6 +617,27 @@ mark.fc-hl {
 .hidden { display: none; }
 .mt { margin-top: 11px; }
 .mt-sm { margin-top: 6px; }
+
+.inline-note {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #cbd5e1;
+  background: rgba(66, 133, 244, 0.12);
+  border: 1px solid rgba(138, 180, 248, 0.25);
+}
+.inline-note.ok {
+  color: #bbf7d0;
+  background: rgba(52, 168, 83, 0.14);
+  border-color: rgba(134, 239, 172, 0.3);
+}
+.inline-note.warn {
+  color: #fde68a;
+  background: rgba(251, 188, 4, 0.12);
+  border-color: rgba(251, 188, 4, 0.3);
+}
 
 /* iOS-style Mini Toggle Switch */
 .toggle-row {

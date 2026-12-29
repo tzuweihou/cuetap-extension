@@ -152,9 +152,35 @@
             try {
               if (this.status < 200 || this.status >= 300) return;
               if (this.responseType && this.responseType !== '' && this.responseType !== 'text') return;
+              const ct = (this.getResponseHeader('content-type') || '').toLowerCase();
+              if (
+                ct.startsWith('video/') ||
+                ct.startsWith('audio/') ||
+                ct.startsWith('image/') ||
+                ct.includes('text/html') ||
+                ct.includes('text/css') ||
+                ct.includes('javascript')
+              ) {
+                return;
+              }
+              const cl = Number(this.getResponseHeader('content-length') || 0);
+              if (cl > MAX_PAYLOAD_BYTES) return;
+
+              const urlMatches = SUBTITLE_URL_RE.test(url);
+              const ctMatches =
+                !ct ||
+                ct.includes('vtt') ||
+                ct.includes('subrip') ||
+                ct.includes('srt') ||
+                ct.includes('ttml') ||
+                ct.includes('xml') ||
+                ct.includes('text/plain') ||
+                ct.includes('json');
+              if (!urlMatches && !ctMatches) return;
+
               const body = this.responseText;
               if (!body || body.length > MAX_PAYLOAD_BYTES) return;
-              if (SUBTITLE_URL_RE.test(url) || looksLikeSubtitleText(body)) {
+              if (urlMatches || looksLikeSubtitleText(body)) {
                 handleCapturedPayload(url, body, 'xhr');
               }
             } catch {

@@ -33,29 +33,42 @@ async function setVocab(list) {
   await chrome.storage.local.set({ [STORAGE_KEYS.VOCAB]: list });
 }
 
+let memTransCache = null;
+let cachePersistTimer = null;
+
 async function getTranslationCache() {
+  if (memTransCache) return memTransCache;
   try {
     const res = await chrome.storage.session.get(CACHE_KEY);
-    return res[CACHE_KEY] || {};
+    memTransCache = res[CACHE_KEY] || {};
+    return memTransCache;
   } catch {
-    return {};
+    memTransCache = {};
+    return memTransCache;
+  }
+}
+
+function flushTranslationCacheToStorage() {
+  cachePersistTimer = null;
+  if (!memTransCache) return;
+  try {
+    const keys = Object.keys(memTransCache);
+    if (keys.length > MAX_CACHE_ENTRIES) {
+      const trimmed = {};
+      const keep = keys.slice(keys.length - Math.floor(MAX_CACHE_ENTRIES * 0.8));
+      for (const k of keep) trimmed[k] = memTransCache[k];
+      memTransCache = trimmed;
+    }
+    chrome.storage.session.set({ [CACHE_KEY]: memTransCache }).catch(() => {});
+  } catch {
+    // Ignore storage.session quota errors gracefully
   }
 }
 
 async function saveTranslationCache(cache) {
-  try {
-    const keys = Object.keys(cache);
-    if (keys.length > MAX_CACHE_ENTRIES) {
-      const trimmed = {};
-      const keep = keys.slice(keys.length - Math.floor(MAX_CACHE_ENTRIES * 0.8));
-      for (const k of keep) trimmed[k] = cache[k];
-      await chrome.storage.session.set({ [CACHE_KEY]: trimmed });
-      return;
-    }
-    await chrome.storage.session.set({ [CACHE_KEY]: cache });
-  } catch {
-    // Ignore storage.session quota errors gracefully
-  }
+  memTransCache = cache;
+  if (cachePersistTimer) return;
+  cachePersistTimer = setTimeout(flushTranslationCacheToStorage, 600);
 }
 
 async function googleTranslateSingle(text, targetLang = 'zh-TW', sourceLang = 'auto') {

@@ -665,8 +665,28 @@
       }
     };
 
-    domSubtitleObserver = new MutationObserver(() => {
-      readDomCaptions();
+    let domScanTimer = null;
+    const scheduleDomScan = () => {
+      const hasTimedCues = getActiveCues().length > 0;
+      if (hasTimedCues && (!settings.enabled || !settings.hideNativeSubtitles)) return;
+      if (domScanTimer) return;
+      const delay = hasTimedCues ? 450 : 140;
+      domScanTimer = setTimeout(() => {
+        domScanTimer = null;
+        if (container.isConnected) readDomCaptions();
+      }, delay);
+    };
+
+    domSubtitleObserver = new MutationObserver((mutations) => {
+      let relevant = false;
+      for (const m of mutations) {
+        const t = m.target;
+        if (!t) continue;
+        if (t.id === HOST_ID || (t.closest && t.closest(`#${HOST_ID}`))) continue;
+        relevant = true;
+        break;
+      }
+      if (relevant) scheduleDomScan();
     });
     domSubtitleObserver.observe(container, {
       childList: true,
@@ -891,6 +911,7 @@
         opacity: 0;
         transform: translateY(4px);
         transition: opacity 0.18s ease, transform 0.18s ease;
+        will-change: opacity, transform;
         box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.16);
       }
       .lg-toolbar > * {
@@ -1055,6 +1076,7 @@
         border-radius: 16px;
         text-align: center;
         line-height: 1.42;
+        contain: layout style;
         transition: filter 0.2s ease, opacity 0.2s ease;
       }
       .lg-sub-box.empty { display: none; }
@@ -1648,11 +1670,39 @@
       }, 220);
     }
 
+    let lastPointerRevealAt = 0;
+    const onSurfacePointerMove = () => {
+      const now = Date.now();
+      if (container.classList.contains('bar-visible') && now - lastPointerRevealAt < 150) {
+        return;
+      }
+      lastPointerRevealAt = now;
+      revealToolbar(2200);
+    };
+
     for (const surface of [subBox, toolbar, moreMenu, popover]) {
-      surface.addEventListener('pointerenter', () => revealToolbar(2200));
-      surface.addEventListener('pointermove', () => revealToolbar(2200), { passive: true });
+      surface.addEventListener('pointerenter', () => {
+        lastPointerRevealAt = Date.now();
+        revealToolbar(2200);
+      });
+      surface.addEventListener('pointermove', onSurfacePointerMove, { passive: true });
       surface.addEventListener('pointerleave', onSurfaceLeave);
     }
+
+    // Delegated click & auto-pause handlers for subtitle words (avoids per-word closure allocations)
+    origLine.addEventListener('pointerdown', (e) => {
+      const btn = e.target?.closest ? e.target.closest('button.lg-word') : null;
+      if (!btn) return;
+      e.stopPropagation();
+      pauseVideoForPopover();
+    });
+    origLine.addEventListener('click', (e) => {
+      const btn = e.target?.closest ? e.target.closest('button.lg-word') : null;
+      if (!btn) return;
+      e.stopPropagation();
+      const word = btn.dataset.word || btn.textContent || '';
+      if (word) openWordPopover(word, origLine.dataset.raw || getCurrentOriginalText());
+    });
 
     // Mouse-clicking a toolbar button must never trap focus and keep the toolbar stuck
     toolbar.addEventListener('click', (e) => {
@@ -2168,42 +2218,38 @@
 
     ui.subBox.classList.remove('empty');
 
-    // Render tokenized clickable words safely
+    // Render tokenized clickable words safely in a single DocumentFragment
     if (force || ui.origLine.dataset.raw !== origText) {
       ui.origLine.dataset.raw = origText;
       clearEl(ui.origLine);
       const track = getActiveTrack();
       const langHint = settings.sourceLang !== 'auto' ? settings.sourceLang : track?.lang || 'auto';
       const tokens = Parser.tokenizeText(origText, langHint);
+      const frag = document.createDocumentFragment();
 
       for (const tok of tokens) {
         if (tok.isWord) {
           const btn = createEl('button', 'lg-word', tok.text);
           btn.type = 'button';
+          btn.dataset.word = tok.text;
           if (savedWordsSet.has(tok.text.toLowerCase())) {
             btn.classList.add('saved');
           }
-          btn.addEventListener('pointerdown', (e) => {
-            e.stopPropagation();
-            pauseVideoForPopover();
-          });
-          btn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            openWordPopover(tok.text, origText);
-          });
-          ui.origLine.appendChild(btn);
+          frag.appendChild(btn);
         } else {
-          ui.origLine.appendChild(createEl('span', 'lg-punct', tok.text));
+          frag.appendChild(createEl('span', 'lg-punct', tok.text));
         }
       }
+      ui.origLine.appendChild(frag);
     }
 
     if (settings.showTranslation) {
       const trans = translationMap.get(origText);
-      if (trans) {
-        ui.transLine.textContent = trans;
-      } else {
-        ui.transLine.textContent = '翻譯中…';
+      const nextTrans = trans || '翻譯中…';
+      if (ui.transLine.textContent !== nextTrans) {
+        ui.transLine.textContent = nextTrans;
+      }
+      if (!trans) {
         queueTranslation([origText]);
       }
     }
@@ -2592,6 +2638,7 @@
   function scheduleTranscriptSync() {
     if (transcriptSyncTimer) clearTimeout(transcriptSyncTimer);
     transcriptSyncTimer = setTimeout(() => {
+      transcriptSyncTimer = null;
       const track = getActiveTrack();
       if (!track || !track.cues.length) return;
       const payloadCues = track.cues.map((c) => ({
@@ -2611,7 +2658,7 @@
           activeIndex: lastCueIndex
         }
       });
-    }, 300);
+    }, 900);
   }
 
   // --- Context-Menu Selection Toast (Any Webpage) ---
@@ -2829,24 +2876,56 @@
     window.dispatchEvent(new CustomEvent(EVENT_READY));
 
     scanForVideos();
-    videoObserver = new MutationObserver(() => {
+    let videoScanTimer = null;
+    const scheduleVideoScan = (scanTracksOnly) => {
+      if (videoScanTimer) return;
+      videoScanTimer = setTimeout(() => {
+        videoScanTimer = null;
+        if (document.hidden) return;
+        if (!activeVideo || !activeVideo.isConnected) {
+          activeVideo = null;
+          scanForVideos();
+        } else if (scanTracksOnly) {
+          scanVideoTracks(activeVideo);
+        }
+      }, 350);
+    };
+
+    videoObserver = new MutationObserver((mutations) => {
+      if (document.hidden) return;
       if (!activeVideo || !activeVideo.isConnected) {
-        activeVideo = null;
-        scanForVideos();
-      } else {
-        scanVideoTracks(activeVideo);
+        for (const m of mutations) {
+          if (m.addedNodes && m.addedNodes.length) {
+            scheduleVideoScan(false);
+            return;
+          }
+        }
+        return;
+      }
+      // Once bound to an active video, only rescan tracks when a <track> or <video> node changes
+      for (const m of mutations) {
+        if (!m.addedNodes || !m.addedNodes.length) continue;
+        for (const n of m.addedNodes) {
+          if (n.nodeType !== 1) continue;
+          const tag = n.tagName;
+          if (tag === 'TRACK' || tag === 'VIDEO' || (n.querySelector && n.querySelector('video, track'))) {
+            scheduleVideoScan(true);
+            return;
+          }
+        }
       }
     });
     videoObserver.observe(document.documentElement, { childList: true, subtree: true });
 
-    // Periodic lightweight check for dynamically sized videos (e.g. iframe players)
+    // Periodic lightweight check for dynamically sized videos (skips when tab is hidden)
     setInterval(() => {
+      if (document.hidden) return;
       if (!activeVideo || !activeVideo.isConnected) {
         scanForVideos();
       } else if (tracksMap.size === 0) {
         scanVideoTracks(activeVideo);
       }
-    }, 2500);
+    }, 3500);
   }
 
   init();

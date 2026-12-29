@@ -158,5 +158,11 @@ assert.ok(/^https:\/\//.test(SUPPORT_LINKS.portaly), 'Portaly URL must be HTTPS'
 
 const swCode = fs.readFileSync(path.join(ROOT, 'background/service-worker.js'), 'utf8');
 assert.ok(swCode.includes("https://api.groq.com/openai/v1"), 'Service worker must support native Groq endpoint');
+assert.ok(swCode.includes('flushTranslationCacheToStorage'), 'Service worker must coalesce translation cache writes');
+
+const spCode = fs.readFileSync(path.join(ROOT, 'sidepanel/sidepanel.js'), 'utf8');
+assert.ok(spCode.includes('configureChromeAiOption'), 'Side panel must hide chrome-ai on unsupported browsers like Edge');
+assert.ok(spCode.includes('renderedCueNodes'), 'Side panel must incrementally patch transcript translations');
+assert.ok(overlayCode.includes('scheduleVideoScan') && overlayCode.includes('scheduleDomScan'), 'Overlay observers must be throttled');
 
 console.log('✅ All 12 CueTap verification suites passed!');

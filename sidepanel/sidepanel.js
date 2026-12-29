@@ -34,6 +34,8 @@ const elAiProvider = document.getElementById('ai-provider');
 const elGeminiFields = document.getElementById('gemini-fields');
 const elGroqFields = document.getElementById('groq-fields');
 const elOpenaiFields = document.getElementById('openai-fields');
+const elChromeAiFields = document.getElementById('chrome-ai-fields');
+const elChromeAiStatus = document.getElementById('chrome-ai-status');
 const elGeminiKey = document.getElementById('gemini-key');
 const elGeminiModelPreset = document.getElementById('gemini-model-preset');
 const elGeminiModelCustom = document.getElementById('gemini-model-custom');
@@ -50,6 +52,10 @@ const elSlowRate = document.getElementById('slow-rate');
 const elSettingsForm = document.getElementById('settings-form');
 const elTestAiBtn = document.getElementById('btn-test-ai');
 const elSaveMsg = document.getElementById('save-msg');
+
+let renderedTranscriptKey = '';
+const renderedCueNodes = new Map();
+let chromeAiOptionVisible = true;
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -258,11 +264,28 @@ elBackToLive.addEventListener('click', () => {
   scrollToActiveCue('smooth');
 });
 
+elTranscriptList.addEventListener('click', (e) => {
+  const btn = e.target?.closest ? e.target.closest('.cue-item') : null;
+  if (!btn || !transcript?.cues) return;
+  const idx = Number(btn.dataset.idx);
+  const cue = transcript.cues[idx];
+  if (!cue) return;
+  autoFollow = true;
+  setBackToLiveVisible(false);
+  chrome.runtime.sendMessage({
+    type: 'CONTROL_ACTIVE_VIDEO',
+    command: 'SEEK_TIME',
+    value: cue.start
+  });
+});
+
 function renderTranscript() {
-  clearEl(elTranscriptList);
   const query = elTranscriptSearch.value.trim().toLowerCase();
 
   if (!transcript || !Array.isArray(transcript.cues) || !transcript.cues.length) {
+    renderedTranscriptKey = '';
+    renderedCueNodes.clear();
+    clearEl(elTranscriptList);
     elTranscriptMeta.textContent = '尚未偵測到播放中的影片字幕';
     setBackToLiveVisible(false);
     elTranscriptList.appendChild(
@@ -280,7 +303,30 @@ function renderTranscript() {
     return;
   }
 
+  const nextKey = `${transcript.videoUrl || ''}|${transcript.trackLabel || ''}|${transcript.cues.length}|${query}`;
   elTranscriptMeta.textContent = `${transcript.trackLabel || '字幕軌'} · 共 ${transcript.cues.length} 句 · 點擊跳轉`;
+
+  // Fast path: patch only newly arrived translations in place without rebuilding the DOM
+  if (!query && nextKey === renderedTranscriptKey && renderedCueNodes.size === transcript.cues.length) {
+    for (let idx = 0; idx < transcript.cues.length; idx++) {
+      const cue = transcript.cues[idx];
+      const entry = renderedCueNodes.get(idx);
+      if (!entry) continue;
+      if (cue.translation) {
+        if (!entry.transEl) {
+          entry.transEl = createEl('div', 'cue-trans', cue.translation);
+          entry.btn.appendChild(entry.transEl);
+        } else if (entry.transEl.textContent !== cue.translation) {
+          entry.transEl.textContent = cue.translation;
+        }
+      }
+    }
+    return;
+  }
+
+  renderedTranscriptKey = nextKey;
+  renderedCueNodes.clear();
+  clearEl(elTranscriptList);
 
   const frag = document.createDocumentFragment();
   let matchCount = 0;
@@ -299,22 +345,17 @@ function renderTranscript() {
     btn.dataset.idx = String(idx);
     btn.appendChild(createEl('div', 'cue-time', formatTime(cue.start)));
     btn.appendChild(createEl('div', 'cue-orig', cue.text));
+    let transEl = null;
     if (cue.translation) {
-      btn.appendChild(createEl('div', 'cue-trans', cue.translation));
+      transEl = createEl('div', 'cue-trans', cue.translation);
+      btn.appendChild(transEl);
     }
-    btn.addEventListener('click', () => {
-      autoFollow = true;
-      setBackToLiveVisible(false);
-      chrome.runtime.sendMessage({
-        type: 'CONTROL_ACTIVE_VIDEO',
-        command: 'SEEK_TIME',
-        value: cue.start
-      });
-    });
+    renderedCueNodes.set(idx, { btn, transEl });
     frag.appendChild(btn);
   });
 
   if (!matchCount) {
+    renderedTranscriptKey = '';
     elTranscriptList.appendChild(
       buildEmptyCard({
         icon: 'subtitles',
@@ -668,12 +709,54 @@ function getSelectedGroqModel() {
   return elGroqModelPreset.value || 'openai/gpt-oss-20b';
 }
 
+function configureChromeAiOption() {
+  const ua = navigator.userAgent || '';
+  const isEdge = /\bEdg\//i.test(ua);
+  const isOtherChromium = /\b(OPR|Opera|Vivaldi|SamsungBrowser)\//i.test(ua) || Boolean(navigator.brave);
+  const hasApi = typeof globalThis.LanguageModel !== 'undefined';
+  const isChrome = !isEdge && !isOtherChromium && (/\bChrome\//i.test(ua) || hasApi);
+
+  chromeAiOptionVisible = isChrome;
+  const opt = elAiProvider.querySelector('option[value="chrome-ai"]');
+  if (!chromeAiOptionVisible && opt) {
+    opt.remove();
+  }
+}
+
+async function refreshChromeAiStatus() {
+  if (!elChromeAiStatus) return;
+  if (typeof globalThis.LanguageModel === 'undefined') {
+    elChromeAiStatus.className = 'inline-note warn';
+    elChromeAiStatus.textContent =
+      '目前 Chrome 尚未啟用本機 AI：請至 chrome://flags 開啟 Prompt API for Gemini Nano 並重啟瀏覽器，或直接改用免費的 Groq / Gemini API。';
+    return;
+  }
+  try {
+    const status = await globalThis.LanguageModel.availability();
+    if (status === 'available' || status === 'readily') {
+      elChromeAiStatus.className = 'inline-note ok';
+      elChromeAiStatus.textContent = 'Chrome 本機模型已就緒 ✓（完全離線、免金鑰）';
+    } else if (status === 'downloadable' || status === 'downloading' || status === 'after-download') {
+      elChromeAiStatus.className = 'inline-note';
+      elChromeAiStatus.textContent = '支援本機模型：首次按「測試連線」或查詞時將由 Chrome 自動下載（需約 22GB 可用硬碟空間）。';
+    } else {
+      elChromeAiStatus.className = 'inline-note warn';
+      elChromeAiStatus.textContent = '此裝置硬體暫不支援 Chrome 本機 AI（需求約 4GB 以上顯存），建議改用免費的 Groq 或 Gemini API。';
+    }
+  } catch {
+    elChromeAiStatus.className = 'inline-note warn';
+    elChromeAiStatus.textContent = '無法偵測本機 AI 狀態，建議按「測試連線」確認或改用免費的 Groq / Gemini API。';
+  }
+}
+
 function toggleProviderFields() {
   const p = elAiProvider.value;
   elGeminiFields.classList.toggle('hidden', p !== 'gemini');
   elGroqFields.classList.toggle('hidden', p !== 'groq');
   elOpenaiFields.classList.toggle('hidden', p !== 'openai');
+  if (elChromeAiFields) elChromeAiFields.classList.toggle('hidden', p !== 'chrome-ai');
   if (elHybridRow) elHybridRow.classList.toggle('hidden', p === 'free');
+  if (p === 'chrome-ai') refreshChromeAiStatus();
 }
 
 function toggleGeminiCustomInput() {
@@ -691,7 +774,8 @@ elGeminiModelPreset.addEventListener('change', toggleGeminiCustomInput);
 elGroqModelPreset.addEventListener('change', toggleGroqCustomInput);
 
 function syncSettingsForm() {
-  elAiProvider.value = settings.aiProvider || 'free';
+  const savedProvider = settings.aiProvider || 'free';
+  elAiProvider.value = !chromeAiOptionVisible && savedProvider === 'chrome-ai' ? 'free' : savedProvider;
   elGeminiKey.value = settings.geminiApiKey || '';
 
   const savedModel = settings.geminiModel || 'gemini-3.5-flash-lite';
@@ -809,6 +893,7 @@ function applySupportLinks() {
 }
 
 async function init() {
+  configureChromeAiOption();
   applySupportLinks();
   const [settingsResp, vocabResp, transResp, tabResp] = await Promise.all([
     chrome.runtime.sendMessage({ type: 'GET_SETTINGS' }),
