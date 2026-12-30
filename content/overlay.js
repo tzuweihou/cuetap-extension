@@ -127,7 +127,7 @@
   let pausedByHover = false;
   let hoverResumeTimer = null;
   let popoverPauseGuardUntil = 0;
-  let bottomOffsetPct = 8; // draggable vertical offset from bottom (percentage)
+  let bottomOffsetPct = 10; // draggable vertical offset from bottom (percentage)
   let isWebFullscreen = false;
   let webFsTargetEl = null;
   const WEB_FS_STYLE_ID = 'cuetap-web-fullscreen-style';
@@ -1165,8 +1165,31 @@
 
       .lg-root {
         position: absolute;
+        inset: 0;
+        pointer-events: none;
+        user-select: text;
+        z-index: 10;
+      }
+      .lg-root.hidden { display: none; }
+
+      /* Top-Center Floating Toolbar Dock (never obstructs bottom video progress bar) */
+      .lg-top-dock {
+        position: absolute;
+        top: 12px;
         left: 50%;
-        bottom: var(--lg-bottom, 8%);
+        transform: translateX(-50%);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        pointer-events: none;
+        z-index: 22;
+      }
+
+      /* Bottom-Center Subtitle Dock (guaranteed clearance above player scrubber) */
+      .lg-sub-dock {
+        position: absolute;
+        left: 50%;
+        bottom: max(64px, var(--lg-bottom, 10%));
         transform: translateX(-50%);
         display: flex;
         flex-direction: column;
@@ -1174,27 +1197,24 @@
         max-width: 88%;
         width: max-content;
         pointer-events: none;
-        user-select: text;
-        z-index: 10;
+        z-index: 18;
       }
-      .lg-root.hidden { display: none; }
 
       .lg-toolbar {
-        pointer-events: auto;
+        pointer-events: none;
         display: flex;
         align-items: center;
         gap: 5px;
         padding: 5px 10px;
-        margin-bottom: 7px;
         border-radius: 999px;
-        background: linear-gradient(155deg, rgba(24, 34, 58, 0.58) 0%, rgba(11, 16, 30, 0.5) 100%);
+        background: linear-gradient(155deg, rgba(24, 34, 58, 0.62) 0%, rgba(11, 16, 30, 0.54) 100%);
         border: 1px solid rgba(255, 255, 255, 0.17);
         backdrop-filter: blur(22px) saturate(165%);
         -webkit-backdrop-filter: blur(22px) saturate(165%);
         color: #f1f5f9;
         font-size: 12px;
         opacity: 0;
-        transform: translateY(4px);
+        transform: translateY(-6px);
         transition: opacity 0.18s ease, transform 0.18s ease;
         will-change: opacity, transform;
         box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.16);
@@ -1207,6 +1227,7 @@
       .lg-toolbar:has(:focus-visible) {
         opacity: 1;
         transform: translateY(0);
+        pointer-events: auto;
       }
       .lg-root.bar-visible .lg-toolbar > *,
       .lg-root.pinned-bar .lg-toolbar > *,
@@ -1215,11 +1236,31 @@
       }
 
       .lg-drag {
+        position: absolute;
+        left: 5px;
+        top: 50%;
+        transform: translateY(-50%);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 18px;
+        height: 26px;
+        border-radius: 6px;
         cursor: ns-resize;
-        padding: 2px 4px;
-        color: rgba(226, 232, 240, 0.65);
-        font-weight: 700;
+        color: rgba(226, 232, 240, 0.72);
+        opacity: 0;
+        transition: opacity 0.16s ease, background 0.15s ease, color 0.15s ease;
         user-select: none;
+      }
+      .lg-sub-box:hover .lg-drag,
+      .lg-sub-box.dragging .lg-drag {
+        opacity: 0.78;
+      }
+      .lg-drag:hover,
+      .lg-sub-box.dragging .lg-drag {
+        opacity: 1;
+        color: #ffffff;
+        background: rgba(255, 255, 255, 0.14);
       }
       .lg-btn {
         appearance: none;
@@ -1262,13 +1303,15 @@
         justify-content: center;
       }
 
-      /* Micro HUD Feedback Toast */
+      /* Micro HUD Feedback Toast (anchored cleanly below top dock) */
       .lg-hud {
         pointer-events: none;
-        margin-bottom: 8px;
+        position: absolute;
+        top: calc(100% + 8px);
+        left: 50%;
         padding: 5px 12px;
         border-radius: 999px;
-        background: linear-gradient(155deg, rgba(20, 28, 48, 0.72) 0%, rgba(10, 15, 28, 0.64) 100%);
+        background: linear-gradient(155deg, rgba(20, 28, 48, 0.76) 0%, rgba(10, 15, 28, 0.68) 100%);
         border: 1px solid rgba(138, 180, 248, 0.3);
         backdrop-filter: blur(18px) saturate(160%);
         -webkit-backdrop-filter: blur(18px) saturate(160%);
@@ -1276,25 +1319,38 @@
         font-size: 12px;
         font-weight: 600;
         letter-spacing: 0.01em;
+        white-space: nowrap;
         box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
         opacity: 0;
-        transform: translateY(6px) scale(0.96);
+        transform: translateX(-50%) translateY(-4px) scale(0.96);
         transition: opacity 0.18s ease, transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+        z-index: 21;
       }
       .lg-hud.show {
         opacity: 1;
-        transform: translateY(0) scale(1);
+        transform: translateX(-50%) translateY(0) scale(1);
       }
 
-      /* Compact Frosted More Menu Drawer */
+      @keyframes lgPopDown {
+        from {
+          opacity: 0;
+          transform: translateX(-50%) translateY(-6px) scale(0.97);
+        }
+        to {
+          opacity: 1;
+          transform: translateX(-50%) translateY(0) scale(1);
+        }
+      }
+
+      /* Compact Frosted More Menu Drawer (opens downward from top dock) */
       .lg-more-menu {
         pointer-events: auto;
         position: absolute;
-        bottom: calc(100% + 10px);
+        top: calc(100% + 8px);
         left: 50%;
         transform: translateX(-50%);
         width: 288px;
-        background: linear-gradient(155deg, rgba(22, 32, 54, 0.72) 0%, rgba(10, 15, 28, 0.64) 100%);
+        background: linear-gradient(155deg, rgba(22, 32, 54, 0.78) 0%, rgba(10, 15, 28, 0.7) 100%);
         border: 1px solid rgba(255, 255, 255, 0.18);
         border-radius: 16px;
         padding: 12px 13px;
@@ -1305,8 +1361,8 @@
         display: flex;
         flex-direction: column;
         gap: 10px;
-        z-index: 18;
-        animation: lgPopIn 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+        z-index: 25;
+        animation: lgPopDown 0.18s cubic-bezier(0.16, 1, 0.3, 1);
       }
       .lg-more-menu.hidden { display: none; }
       .lg-menu-row {
@@ -1351,13 +1407,14 @@
       }
 
       .lg-sub-box {
+        position: relative;
         pointer-events: auto;
         display: flex;
         flex-direction: column;
         align-items: center;
         gap: var(--lg-line-gap, 4px);
         min-width: min(148px, 60vw);
-        padding: 10px 20px;
+        padding: 10px 26px;
         border-radius: 16px;
         text-align: center;
         line-height: 1.42;
@@ -1586,7 +1643,7 @@
         backdrop-filter: blur(24px) saturate(170%);
         -webkit-backdrop-filter: blur(24px) saturate(170%);
         text-align: left;
-        z-index: 20;
+        z-index: 30;
         scrollbar-width: thin;
         scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
         animation: lgPopIn 0.2s cubic-bezier(0.16, 1, 0.3, 1);
@@ -1811,17 +1868,21 @@
     container.dataset.theme = settings.theme;
     container.dataset.mode = settings.watchMode;
 
-    // Micro HUD feedback pill
+    // Top-center floating toolbar dock (isolated from bottom progress bar)
+    const topDock = createEl('div', 'lg-top-dock');
+    // Bottom-center subtitle dock (with guaranteed clearance above progress bar)
+    const subDock = createEl('div', 'lg-sub-dock');
+
+    // Micro HUD feedback pill (anchored below top toolbar)
     const hudPill = createEl('div', 'lg-hud');
-    container.appendChild(hudPill);
 
-    // Hover Quick-Gloss tooltip (zero AI quota)
+    // Hover Quick-Gloss tooltip (zero AI quota, anchored to subtitle dock)
     const glossTip = createEl('div', 'lg-gloss-tip hidden');
-    container.appendChild(glossTip);
+    subDock.appendChild(glossTip);
 
-    // Popover
+    // Popover (anchored above subtitle box)
     const popover = createEl('div', 'lg-popover hidden');
-    container.appendChild(popover);
+    subDock.appendChild(popover);
 
     // Frosted "More" settings drawer (holds track selector, import, timing offset, export)
     const moreMenu = createEl('div', 'lg-more-menu hidden');
@@ -1932,7 +1993,6 @@
     fileRow.appendChild(fileActions);
 
     moreMenu.append(trackRow, offsetRow, autoSyncRow, fileRow);
-    container.appendChild(moreMenu);
 
     // Sleek compact 6-control hover toolbar
     const toolbar = createEl('div', 'lg-toolbar');
@@ -2016,15 +2076,17 @@
       if (!opening) scheduleToolbarHide(1200);
     });
 
-    toolbar.append(dragHandle, modeBtn, grammarBtn, transToggleBtn, webFsBtn, moreBtn);
-    container.appendChild(toolbar);
+    toolbar.append(modeBtn, grammarBtn, transToggleBtn, webFsBtn, moreBtn);
+    topDock.append(toolbar, moreMenu, hudPill);
 
-    // Subtitle box
+    // Subtitle box (drag handle sits unobtrusively inside left padding on hover)
     const subBox = createEl('div', 'lg-sub-box empty');
     const origLine = createEl('div', 'lg-orig');
     const transLine = createEl('div', 'lg-trans');
-    subBox.append(origLine, transLine);
-    container.appendChild(subBox);
+    subBox.append(dragHandle, origLine, transLine);
+    subDock.appendChild(subBox);
+
+    container.append(topDock, subDock);
 
     // Smart auto-hide controller (replaces sticky CSS :hover & :focus-within)
     let dragging = false;
@@ -2033,7 +2095,6 @@
 
     function isToolbarLockedOpen() {
       return (
-        dragging ||
         !moreMenu.classList.contains('hidden') ||
         !popover.classList.contains('hidden')
       );
@@ -2139,6 +2200,30 @@
       surface.addEventListener('pointerleave', onSurfaceLeave);
     }
 
+    // Lightweight top-edge hover reveal & bottom progress-bar immediate hide
+    let lastEdgeScanAt = 0;
+    document.addEventListener(
+      'pointermove',
+      (e) => {
+        if (!settings.enabled || !shadowHost || !activeVideo || dragging) return;
+        const now = Date.now();
+        if (now - lastEdgeScanAt < 110) return;
+        lastEdgeScanAt = now;
+        const rect = shadowHost.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) {
+          return;
+        }
+        const relY = e.clientY - rect.top;
+        if (relY <= 88) {
+          revealToolbar(2200);
+        } else if (rect.bottom - e.clientY <= 76 && !isToolbarLockedOpen()) {
+          hideToolbarNow();
+        }
+      },
+      { passive: true }
+    );
+
     // Hover Quick-Gloss controller (360ms delay, cached, zero AI quota)
     let glossTimer = null;
     let glossHoveredBtn = null;
@@ -2154,12 +2239,12 @@
 
     function positionGlossTip(anchorEl) {
       if (!anchorEl || !anchorEl.isConnected) return;
-      const rootRect = container.getBoundingClientRect();
+      const dockRect = subDock.getBoundingClientRect();
       const btnRect = anchorEl.getBoundingClientRect();
-      if (!rootRect.width || !btnRect.width) return;
-      const centerX = btnRect.left - rootRect.left + btnRect.width / 2;
-      const clampedX = Math.max(60, Math.min(rootRect.width - 60, centerX));
-      const bottomOffset = Math.max(10, rootRect.bottom - btnRect.top + 8);
+      if (!dockRect.width || !btnRect.width) return;
+      const centerX = btnRect.left - dockRect.left + btnRect.width / 2;
+      const clampedX = Math.max(60, Math.min(dockRect.width - 60, centerX));
+      const bottomOffset = Math.max(10, dockRect.bottom - btnRect.top + 8);
       glossTip.style.left = `${Math.round(clampedX)}px`;
       glossTip.style.bottom = `${Math.round(bottomOffset)}px`;
     }
@@ -2256,44 +2341,43 @@
     document.addEventListener('mouseleave', onWindowExit);
     window.addEventListener('blur', onWindowExit);
 
-    // Drag vertical positioning
+    // Drag vertical positioning on subtitle box (keeps safe floor above progress bar)
     let startY = 0;
     let startPct = bottomOffsetPct;
     dragHandle.addEventListener('pointerdown', (e) => {
       dragging = true;
+      subBox.classList.add('dragging');
       hideGlossTip();
-      clearTimeout(toolbarIdleTimer);
-      clearTimeout(toolbarLeaveTimer);
-      container.classList.add('bar-visible');
       startY = e.clientY;
       startPct = bottomOffsetPct;
       dragHandle.setPointerCapture(e.pointerId);
       e.preventDefault();
+      e.stopPropagation();
     });
     dragHandle.addEventListener('pointermove', (e) => {
       if (!dragging) return;
       const parentH = shadowHost?.getBoundingClientRect().height || window.innerHeight || 600;
       const deltaPct = ((startY - e.clientY) / parentH) * 100;
-      bottomOffsetPct = Math.max(2, Math.min(82, startPct + deltaPct));
+      bottomOffsetPct = Math.max(4, Math.min(78, startPct + deltaPct));
       container.style.setProperty('--lg-bottom', `${bottomOffsetPct.toFixed(1)}%`);
     });
     const finishDrag = (e) => {
       if (!dragging) return;
       dragging = false;
+      subBox.classList.remove('dragging');
       try {
         dragHandle.releasePointerCapture(e.pointerId);
       } catch {
         // Ignore
       }
-      scheduleToolbarHide(1800);
     };
     dragHandle.addEventListener('pointerup', finishDrag);
     dragHandle.addEventListener('pointercancel', finishDrag);
-    dragHandle.addEventListener('dblclick', () => {
-      bottomOffsetPct = 8;
-      container.style.setProperty('--lg-bottom', '8%');
+    dragHandle.addEventListener('dblclick', (e) => {
+      e.stopPropagation();
+      bottomOffsetPct = 10;
+      container.style.setProperty('--lg-bottom', '10%');
       showHudToast('字幕位置已重設');
-      scheduleToolbarHide(1800);
     });
 
     // Phrase drag selection lookup inside original subtitle line

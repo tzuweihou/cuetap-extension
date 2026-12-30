@@ -424,6 +424,23 @@ assert.ok(
   'Overlay must use resolveShortcutCueTarget, Shadow DOM isEditableEvent, IME key mapping, and preserve custom playbackRate'
 );
 
-console.log('✅ All 17 CueTap v1.5.4 verification suites passed!');
+// 18. v1.5.5 Top-docked toolbar & zero progress-bar blocking invariants
+assert.ok(
+  overlayCode.includes('.lg-top-dock') &&
+    overlayCode.includes('.lg-sub-dock') &&
+    overlayCode.includes('bottom: max(64px, var(--lg-bottom, 10%))'),
+  'Toolbar must dock at top-center and subtitles must preserve >=64px bottom clearance above player progress bars'
+);
+assert.ok(
+  /\.lg-toolbar\s*\{\s*pointer-events:\s*none;/.test(overlayCode),
+  'Hidden .lg-toolbar must have pointer-events: none so it never creates an invisible click dead-zone'
+);
+assert.ok(
+  overlayCode.includes('rect.bottom - e.clientY <= 76'),
+  'Moving cursor into the bottom progress-bar zone must auto-hide the toolbar immediately'
+);
+
+console.log('✅ All 18 CueTap v1.5.5 verification suites passed!');
+
 
 
