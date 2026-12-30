@@ -294,4 +294,40 @@
       setTimeout(scanYouTubePlayerResponse, 1600);
     });
   }
+
+  // 5. PerformanceObserver fallback for Web-Worker / streaming subtitle URLs (Disney+, Max, Prime Video)
+  const seenPerfUrls = new Set();
+  const PERF_SUB_RE = /(\.(vtt|srt|ass|ssa|ttml|dfxp|xml)(\?|#|$)|\/api\/timedtext|\/subtitles?\/|\/captions?\/|\/text\/.*\.(vtt|ttml|xml))/i;
+  function inspectResourceEntry(entry) {
+    try {
+      const url = entry && typeof entry.name === 'string' ? entry.name : '';
+      if (!url || seenPerfUrls.has(url) || IGNORE_MEDIA_RE.test(url)) return;
+      if (!PERF_SUB_RE.test(url)) return;
+      // Skip if already captured via fetch/XHR
+      for (const seen of seenUrls) {
+        if (seen.startsWith(`${url}::`)) return;
+      }
+      seenPerfUrls.add(url);
+      emit({
+        kind: 'SUBTITLE_RESOURCE_URL',
+        url,
+        label: guessLabelFromUrl(url)
+      });
+    } catch {
+      // Ignore
+    }
+  }
+
+  if (typeof PerformanceObserver === 'function') {
+    try {
+      const po = new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          inspectResourceEntry(entry);
+        }
+      });
+      po.observe({ type: 'resource', buffered: true });
+    } catch {
+      // Ignore if buffered resource observer is unsupported
+    }
+  }
 })();

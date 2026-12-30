@@ -21,11 +21,15 @@ export const DEFAULT_SETTINGS = {
   customBgColor: '#0f172a',
   customBgOpacity: 52,
   customBlur: 20,
-  watchMode: 'normal', // 'normal' | 'auto-pause' | 'repeat' | 'listening'
+  watchMode: 'normal', // 'normal' | 'auto-pause' | 'repeat' | 'blur-trans' | 'blur-orig' | 'listening'
   fontSize: 22,
   translationScale: 0.82,
+  swapSubtitleOrder: false,
+  subtitleLineGap: 4,
   autoPauseOnWordClick: true,
   autoPauseOnSubtitleHover: true,
+  hoverQuickGloss: true,
+  showFurigana: true,
   shortcutsEnabled: true,
   slowPlaybackRate: 0.72,
   aiProvider: 'free', // 'free' | 'gemini' | 'groq' | 'openai' | 'chrome-ai'
@@ -77,7 +81,9 @@ export const WATCH_MODES = [
   { id: 'normal', label: '一般', desc: '正常播放並顯示雙語字幕' },
   { id: 'auto-pause', label: '每句暫停', desc: '每句台詞結束自動暫停，方便跟讀' },
   { id: 'repeat', label: '單句循環', desc: '反覆播放目前這一句台詞' },
-  { id: 'listening', label: '聽力盲聽', desc: '預設遮蔽字幕，滑鼠移入時顯示' }
+  { id: 'blur-trans', label: '只遮譯文', desc: '遮蔽中文譯文練閱讀，滑鼠移入顯示' },
+  { id: 'blur-orig', label: '只遮原文', desc: '遮蔽外語原文練口說，滑鼠移入對答案' },
+  { id: 'listening', label: '雙語全遮', desc: '預設雙語全遮純盲聽，滑鼠移入顯示' }
 ];
 
 // Replace Buy Me a Coffee / Portaly URLs with your real links when ready

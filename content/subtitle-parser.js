@@ -38,11 +38,35 @@
     return text.replace(/\s{2,}/g, ' ').trim();
   }
 
-  function parseTimestamp(ts) {
+  function parseTimestamp(ts, tickRate = 10000000) {
     if (typeof ts === 'number') return ts;
     const cleaned = String(ts || '').trim().replace(',', '.');
-    // Handles HH:MM:SS.mmm, MM:SS.mmm, or H:MM:SS.cc (ASS centiseconds)
+    if (!cleaned) return NaN;
+
+    // TTML tick format (e.g. Netflix "123450000t")
+    const tickMatch = cleaned.match(/^([\d.]+)t$/i);
+    if (tickMatch) {
+      const rate = Number(tickRate) > 0 ? Number(tickRate) : 10000000;
+      return parseFloat(tickMatch[1]) / rate;
+    }
+    const msMatch = cleaned.match(/^([\d.]+)ms$/i);
+    if (msMatch) return parseFloat(msMatch[1]) / 1000;
+    const secMatch = cleaned.match(/^([\d.]+)s$/i);
+    if (secMatch) return parseFloat(secMatch[1]) || 0;
+    const minMatch = cleaned.match(/^([\d.]+)m$/i);
+    if (minMatch) return (parseFloat(minMatch[1]) || 0) * 60;
+    const hrMatch = cleaned.match(/^([\d.]+)h$/i);
+    if (hrMatch) return (parseFloat(hrMatch[1]) || 0) * 3600;
+
+    // Handles HH:MM:SS.mmm, MM:SS.mmm, HH:MM:SS:FF, or H:MM:SS.cc (ASS centiseconds)
     const parts = cleaned.split(':');
+    if (parts.length === 4) {
+      const h = parseFloat(parts[0]) || 0;
+      const m = parseFloat(parts[1]) || 0;
+      const s = parseFloat(parts[2]) || 0;
+      const f = parseFloat(parts[3]) || 0;
+      return h * 3600 + m * 60 + s + f / 30;
+    }
     if (parts.length === 3) {
       const h = parseFloat(parts[0]) || 0;
       const m = parseFloat(parts[1]) || 0;
@@ -54,8 +78,6 @@
       const s = parseFloat(parts[1]) || 0;
       return m * 60 + s;
     }
-    const secMatch = cleaned.match(/^([\d.]+)s$/i);
-    if (secMatch) return parseFloat(secMatch[1]) || 0;
     const num = parseFloat(cleaned);
     return Number.isFinite(num) ? num : NaN;
   }
@@ -137,6 +159,9 @@
     const str = String(content);
     const cues = [];
 
+    const tickMatch = str.match(/tickRate="(\d+)"/i);
+    const tickRate = tickMatch ? Number(tickMatch[1]) : 10000000;
+
     // srv1 format: <text start="1.2" dur="3.4">...</text>
     const textRegex = /<text\b([^>]*)>([\s\S]*?)<\/text>/gi;
     let m;
@@ -154,7 +179,7 @@
     }
     if (cues.length) return mergeFragmentedCues(normalizeCues(cues));
 
-    // srv3 / timedtext <p t="ms" d="ms">...</p>
+    // srv3 / timedtext / TTML / IMSC1 <p t="ms" d="ms"> or <p begin="..." end="..." dur="...">
     const pRegex = /<p\b([^>]*)>([\s\S]*?)<\/p>/gi;
     while ((m = pRegex.exec(str)) !== null) {
       const attrs = m[1];
@@ -162,6 +187,7 @@
       const dMatch = attrs.match(/\bd="([^"]+)"/);
       const beginMatch = attrs.match(/\bbegin="([^"]+)"/);
       const endMatch = attrs.match(/\bend="([^"]+)"/);
+      const durAttrMatch = attrs.match(/\bdur="([^"]+)"/);
 
       let start = NaN;
       let end = NaN;
@@ -170,11 +196,20 @@
         const dur = dMatch ? parseFloat(dMatch[1]) / 1000 : 2.5;
         end = start + dur;
       } else if (beginMatch) {
-        start = parseTimestamp(beginMatch[1]);
-        end = endMatch ? parseTimestamp(endMatch[1]) : start + 2.5;
+        start = parseTimestamp(beginMatch[1], tickRate);
+        if (endMatch) {
+          end = parseTimestamp(endMatch[1], tickRate);
+        } else if (durAttrMatch) {
+          const durVal = parseTimestamp(durAttrMatch[1], tickRate);
+          end = Number.isFinite(durVal) ? start + durVal : start + 2.5;
+        } else {
+          end = start + 2.5;
+        }
       }
 
-      const text = cleanCueText(m[2]);
+      // Preserve line breaks from <br/> inside TTML paragraphs
+      const rawBody = m[2].replace(/<br\s*\/?>/gi, ' ');
+      const text = cleanCueText(rawBody);
       if (Number.isFinite(start) && text) {
         cues.push({ start, end: Number.isFinite(end) && end > start ? end : start + 2.5, text });
       }

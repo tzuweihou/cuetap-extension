@@ -1,5 +1,6 @@
 import { DEFAULT_SETTINGS, SUPPORT_LINKS } from '../shared/constants.js';
-import { isDue, previewIntervals } from '../shared/srs.js';
+import { getCardMastery, isDue, previewIntervals, sanitizeThumbnail } from '../shared/srs.js';
+import { applyI18n, t } from '../shared/i18n.js';
 
 const PRESET_GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'];
 const PRESET_GROQ_MODELS = ['openai/gpt-oss-20b', 'openai/gpt-oss-120b'];
@@ -480,6 +481,15 @@ function renderReview() {
 
   const box = createEl('div', 'flashcard');
 
+  const safeThumb = sanitizeThumbnail(card.thumbnail);
+  if (safeThumb) {
+    const img = createEl('img', 'fc-thumb');
+    img.src = safeThumb;
+    img.alt = card.videoTitle || card.word || '';
+    img.loading = 'lazy';
+    box.appendChild(img);
+  }
+
   const wordRow = createEl('div', 'fc-word-row');
   wordRow.appendChild(createEl('div', 'fc-word', card.word));
   const speakBtn = createEl('button', 'mini-btn icon-only');
@@ -579,6 +589,12 @@ document.addEventListener('keydown', (e) => {
 
 // --- Panel 3: Vocabulary List ---
 
+const MASTERY_LABELS = {
+  new: '新學',
+  learning: '複習中',
+  mastered: '已熟練'
+};
+
 function renderVocab() {
   clearEl(elVocabList);
   updateDuePill();
@@ -611,7 +627,14 @@ function renderVocab() {
   for (const card of filtered) {
     const item = createEl('article', 'vocab-card');
     const top = createEl('div', 'vocab-top');
-    top.appendChild(createEl('span', 'vocab-word', card.word));
+
+    const wordWrap = createEl('div', 'vocab-word-wrap');
+    wordWrap.appendChild(createEl('span', 'vocab-word', card.word));
+    const mastery = getCardMastery(card);
+    wordWrap.appendChild(
+      createEl('span', `mastery-badge mastery-${mastery}`, MASTERY_LABELS[mastery] || '新學')
+    );
+    top.appendChild(wordWrap);
 
     const actions = createEl('div', 'small-actions');
     const sp = createEl('button', 'mini-btn icon-only');
@@ -638,6 +661,15 @@ function renderVocab() {
     actions.append(sp, del);
     top.appendChild(actions);
     item.appendChild(top);
+
+    const safeThumb = sanitizeThumbnail(card.thumbnail);
+    if (safeThumb) {
+      const img = createEl('img', 'vocab-thumb');
+      img.src = safeThumb;
+      img.alt = card.videoTitle || card.word || '';
+      img.loading = 'lazy';
+      item.appendChild(img);
+    }
 
     item.appendChild(createEl('div', 'vocab-meaning', card.meaning));
     if (card.sentence) {
@@ -857,6 +889,79 @@ elSettingsForm.addEventListener('submit', async (e) => {
   }
 });
 
+// --- One-Click JSON Backup & Restore (never exports/overwrites API keys) ---
+
+const elExportBackupBtn = document.getElementById('btn-export-backup');
+const elImportBackupBtn = document.getElementById('btn-import-backup');
+const elImportBackupInput = document.getElementById('input-import-backup');
+const elBackupMsg = document.getElementById('backup-msg');
+
+function setBackupMsg(text, isErr = false) {
+  if (!elBackupMsg) return;
+  elBackupMsg.textContent = text;
+  elBackupMsg.className = isErr ? 'backup-msg err' : 'backup-msg';
+}
+
+elExportBackupBtn?.addEventListener('click', async () => {
+  try {
+    const resp = await chrome.runtime.sendMessage({ type: 'EXPORT_BACKUP' });
+    if (!resp?.ok || !resp.backup) {
+      setBackupMsg(`匯出失敗：${resp?.error || '無法讀取資料'}`, true);
+      return;
+    }
+    const dateTag = new Date().toISOString().slice(0, 10);
+    const blob = new Blob([JSON.stringify(resp.backup, null, 2)], {
+      type: 'application/json;charset=utf-8'
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `cuetap-backup-${dateTag}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    const count = Array.isArray(resp.backup.vocab) ? resp.backup.vocab.length : 0;
+    setBackupMsg(`已匯出備份（含 ${count} 個單字，未含 API Key）✓`);
+  } catch (err) {
+    setBackupMsg(`匯出失敗：${err?.message || String(err)}`, true);
+  }
+});
+
+elImportBackupBtn?.addEventListener('click', () => {
+  elImportBackupInput?.click();
+});
+
+elImportBackupInput?.addEventListener('change', async () => {
+  const file = elImportBackupInput.files?.[0];
+  elImportBackupInput.value = '';
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const parsed = JSON.parse(text);
+    const resp = await chrome.runtime.sendMessage({
+      type: 'IMPORT_BACKUP',
+      payload: parsed
+    });
+    if (!resp?.ok) {
+      setBackupMsg(`還原失敗：${resp?.error || '備份格式不符'}`, true);
+      return;
+    }
+    if (resp.settings) {
+      settings = { ...DEFAULT_SETTINGS, ...resp.settings };
+      syncSettingsForm();
+    }
+    if (Array.isArray(resp.vocab)) {
+      vocabList = resp.vocab;
+      renderVocab();
+      renderReview();
+    }
+    setBackupMsg(
+      `還原完成 · 新增合併 ${resp.importedCount ?? 0} 個單字（共 ${resp.totalVocab ?? vocabList.length} 字）✓`
+    );
+  } catch {
+    setBackupMsg('還原失敗：請選擇有效的 CueTap JSON 備份檔', true);
+  }
+});
+
 // --- Live Updates from Service Worker ---
 
 chrome.runtime.onMessage.addListener((msg) => {
@@ -893,6 +998,7 @@ function applySupportLinks() {
 }
 
 async function init() {
+  applyI18n(document);
   configureChromeAiOption();
   applySupportLinks();
   const [settingsResp, vocabResp, transResp, tabResp] = await Promise.all([

@@ -19,14 +19,16 @@
 
 ## 核心特色
 
-- **跨站雙語字幕引擎**：支援 YouTube 與各式 HTML5 影音播放器（Video.js、JWPlayer、ArtPlayer、Plyr、Shaka、Fluid Player、Vimeo 等），並支援手動匯入 `.srt` / `.vtt` 字幕檔與時間軸微調（`-0.5s` / `+0.5s`）。
-- **點擊單字即學（自動暫停）**：點擊字幕中任意字詞立刻自動暫停影片，顯示音標、詞性、場景語境釋義與發音，一鍵加入生字卡。
-- **省額度 AI 混合模式**：開箱即用免費雙語翻譯；填入自己的 **Google Gemini API Key**（支援 `gemini-3.5-flash-lite` / `gemini-3.8-flash`）、OpenAI 相容 API 或 Chrome 內建 AI 後，字幕批次翻譯繼續用免費引擎，只有「點單字」與「整句文法拆解」才呼叫 AI。
-- **商業級霧面玻璃 UI**：內建 4 種主題（經典、影院、暖夜、自訂背景與霧面強度）、Popup 即時預覽、可拖曳字幕位置、多層 iframe 全視窗模式與鍵盤快捷鍵（`A` 上句 / `S` 慢速 / `D` 下句 / `R` 重播 / `E` 切換翻譯）。
+- **跨站雙語字幕引擎**：支援 YouTube、串流媒體 TTML/分段字幕及各式 HTML5 影音播放器（Video.js、JWPlayer、ArtPlayer、Plyr、Shaka、Fluid Player、Vimeo 及客製化 Tailwind / Shadow DOM 播放器），並支援手動匯入 `.srt` / `.vtt` 字幕檔、時間軸微調（`-0.5s` / `+0.5s`）與自動隱藏原生字幕。
+- **三段遮罩聽讀練習**：支援「一般／每句暫停／單句循環／遮譯文／遮原文／雙語全遮」6 種模式，滑鼠移上字幕即時顯示對照並可選自動暫停。
+- **懸停極簡釋義 ＋ 點擊單字深度學習**：滑鼠停在字幕單字 0.36 秒即浮現 1 行霧面釋義（0 AI 額度）；點擊單字立刻暫停並顯示音標、詞性、場景語境釋義、發音與「影片畫面截圖記憶卡」收藏。
+- **日文漢字假名標註（Furigana）與 SRS 熟練度分色**：日文字幕自動為漢字加上 `<ruby>` 平假名讀音；已收藏單字於字幕中自動依熟練度顯示分色底線（金：新學 / 藍：複習中 / 綠：已熟練）。
+- **省額度 AI 混合模式**：開箱即用免費雙語翻譯；支援 **Google Gemini**、**GroqCloud（免費免綁卡）**、OpenAI 相容 API 或 Chrome 內建 AI，字幕批次翻譯走免費引擎，只有查詞與文法解析才呼叫 AI。
+- **商業級霧面玻璃 UI ＋ 5 國語系**：內建 4 種主題（經典、影院、暖夜、自訂配色與模糊度）、主副字幕上下對調、兩行字距微調、多層 iframe 全視窗模式，並提供繁中／英／日／韓／簡中 5 國語系介面。
 - **學習中心側欄（Side Panel）**：
-  - **即時雙語逐字稿**：智慧自動跟隨播放進度，手動翻閱時浮現「回到目前台詞」按鈕，點擊任意台詞跳轉，支援雙語 SRT/VTT 匯出。
-  - **SRS 間隔重複記憶卡**：內建進度條、例句單字高亮標示、`Space` 翻面與 `1`–`4` 鍵盤快速評分。
-  - **生字本與 Anki 匯出**：支援搜尋與一鍵匯出 `cuetap-anki-cards.csv`。
+  - **即時雙語逐字稿**：智慧自動跟隨播放進度，點擊任意台詞跳轉，支援雙語 SRT/VTT 匯出。
+  - **SRS 間隔重複記憶卡**：內建場景截圖、進度條、例句單字高亮標示、`Space` 翻面與 `1`–`4` 鍵盤快速評分。
+  - **生字本、Anki 匯出與 JSON 備份還原**：支援熟練度徽章、一鍵匯出 `cuetap-anki-cards.csv`，以及跨裝置 JSON 備份與智慧合併還原（絕不含 API Key）。
 - **完整隱私保護**：無廣告、無追蹤碼、無開發者伺服器；API Key 與單字卡僅儲存在本機瀏覽器。詳見 [PRIVACY_POLICY.md](PRIVACY_POLICY.md)。
 
 ---
@@ -54,16 +56,17 @@ node tests/run-tests.mjs
 
 ```text
 cuetap-extension/
-├── manifest.json             # Manifest V3 設定檔
+├── manifest.json             # Manifest V3 設定檔（支援 5 國語系 i18n）
+├── _locales/                 # zh_TW / en / ja / ko / zh_CN 多語系字典
 ├── background/
-│   └── service-worker.js     # 翻譯快取、AI 查詢、連線測試與資料管理
+│   └── service-worker.js     # 翻譯快取、AI 查詢、假名、極簡釋義與備份還原
 ├── content/
-│   ├── page-bridge.js        # MAIN world 字幕請求與播放器偵測
-│   ├── subtitle-parser.js    # WebVTT / SRT / JSON3 / ASS / XML 解析與匯出
-│   └── overlay.js            # 霧面玻璃字幕疊加層、查詞彈窗、全視窗與 HUD
+│   ├── page-bridge.js        # MAIN world 字幕請求與 Web Worker 資源偵測
+│   ├── subtitle-parser.js    # WebVTT / SRT / JSON3 / ASS / XML / TTML 解析與匯出
+│   └── overlay.js            # 霧面雙語字幕、三段遮罩、懸停釋義、假名與全視窗
 ├── popup/                    # 擴充圖示彈出設定視窗（含即時預覽）
-├── sidepanel/                # 側欄學習中心（逐字稿、SRS 記憶卡、生字本、AI 設定）
-├── shared/                   # 共用常數（含贊助連結設定）與 SRS 排程演算法
+├── sidepanel/                # 側欄學習中心（逐字稿、截圖記憶卡、生字本、AI 與備份）
+├── shared/                   # 共用常數、SRS 排程與 i18n 工具
 ├── icons/                    # 16 / 32 / 48 / 128px 向量匯出 PNG 圖示
 ├── store-assets/             # Edge 300px 圖示與原始 SVG
 ├── tests/                    # 單元測試與安全靜態檢查

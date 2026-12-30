@@ -16,12 +16,22 @@
   const NATIVE_CAPTION_SELECTORS = [
     '.ytp-caption-window-container',
     '.jw-captions',
+    '.jw-text-track-container',
     '.vjs-text-track-display',
     '.vjs-text-track-cue',
     '.art-subtitle',
     '.plyr__captions',
     '.shaka-text-container',
     '.player-timedtext',
+    '.player-timedtext-text-container',
+    '.dss-subtitle-renderer-wrapper',
+    '.dss-subtitle-renderer-cue',
+    '.dss-subtitle-renderer-cue-window',
+    '[data-testid="caption_renderer"]',
+    '[data-testid*="caption" i]',
+    '.atvwebplayersdk-captions-overlay',
+    '.atvwebplayersdk-captions-text',
+    '[data-purpose="captions-cue-text"]',
     '.dplayer-subtitle',
     '.xgplayer-texttrack',
     '.bpx-player-subtitle-wrap',
@@ -32,6 +42,11 @@
     '[data-media-captions]',
     '.bmpui-ui-subtitle-overlay',
     '.libassjs-canvas-parent',
+    'canvas.ass-canvas',
+    '.subs-container',
+    '.subtitle-overlay',
+    '.cc-container',
+    '.vtt-cue',
     '[data-subtitle]',
     `[${NATIVE_CAPTION_ATTR}="1"]`
   ];
@@ -45,9 +60,14 @@
     '.shaka-text-container span',
     '.ytp-caption-segment',
     '.player-timedtext-text-container',
+    '.dss-subtitle-renderer-cue',
+    '.atvwebplayersdk-captions-text',
+    '[data-testid="caption_renderer"]',
+    '[data-purpose="captions-cue-text"]',
     '.dplayer-subtitle',
+    '.vtt-cue',
     '[class*="subtitle" i]:not(#cuetap-shadow-host)',
-    '[class*="caption-text" i]:not(#cuetap-shadow-host)'
+    '[class*="caption" i]:not(#cuetap-shadow-host)'
   ].join(',');
 
   const DEFAULT_SETTINGS = {
@@ -60,8 +80,12 @@
     watchMode: 'normal',
     fontSize: 22,
     translationScale: 0.82,
+    swapSubtitleOrder: false,
+    subtitleLineGap: 4,
     autoPauseOnWordClick: true,
     autoPauseOnSubtitleHover: true,
+    hoverQuickGloss: true,
+    showFurigana: true,
     shortcutsEnabled: true,
     slowPlaybackRate: 0.72,
     aiProvider: 'free'
@@ -69,6 +93,7 @@
 
   let settings = { ...DEFAULT_SETTINGS };
   let savedWordsSet = new Set();
+  const savedWordsMap = new Map(); // normalizedWord -> 'new' | 'learning' | 'mastered'
 
   // Captured tracks in this frame: id -> { id, label, source, lang, cues: [] }
   const tracksMap = new Map();
@@ -88,11 +113,14 @@
   let webFsTargetEl = null;
   const WEB_FS_STYLE_ID = 'cuetap-web-fullscreen-style';
 
-  // Translation cache local to frame: original text -> translated text
+  // Local caches: translations, hover quick-gloss, and Japanese furigana
   const translationMap = new Map();
   const inFlightTranslations = new Set();
   let translationQueue = new Set();
   let translateFlushTimer = null;
+  const glossCache = new Map();
+  const furiganaMap = new Map();
+  const furiganaInFlight = new Set();
 
   // Video & DOM references
   let activeVideo = null;
@@ -189,13 +217,24 @@
   const hiddenByCueTapTracks = new WeakSet();
   const boundTrackListVideos = new WeakSet();
   const detectedDomCaptionNodes = new Set();
+  const savedNativeNodeStyles = new WeakMap();
 
   function markDetectedNativeCaptionNode(node) {
     if (!node || node.nodeType !== 1 || node.id === HOST_ID) return;
     if (node.closest && node.closest(`#${HOST_ID}`)) return;
+    if (!savedNativeNodeStyles.has(node)) {
+      savedNativeNodeStyles.set(node, node.getAttribute('style'));
+    }
     detectedDomCaptionNodes.add(node);
     if (settings.enabled && settings.hideNativeSubtitles) {
       node.setAttribute(NATIVE_CAPTION_ATTR, '1');
+      try {
+        node.style.setProperty('opacity', '0', 'important');
+        node.style.setProperty('visibility', 'hidden', 'important');
+        node.style.setProperty('pointer-events', 'none', 'important');
+      } catch {
+        // Ignore
+      }
     }
   }
 
@@ -204,12 +243,85 @@
       try {
         if (node && node.removeAttribute) {
           node.removeAttribute(NATIVE_CAPTION_ATTR);
+          if (savedNativeNodeStyles.has(node)) {
+            const origStyle = savedNativeNodeStyles.get(node);
+            if (origStyle == null) node.removeAttribute('style');
+            else node.setAttribute('style', origStyle);
+            savedNativeNodeStyles.delete(node);
+          }
         }
       } catch {
         // Ignore detached/cross-realm errors
       }
     }
     if (clearSet) detectedDomCaptionNodes.clear();
+  }
+
+  function normalizeForCaptionMatch(str) {
+    return String(str || '')
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .trim();
+  }
+
+  // Universal text-verified caption hider: catches Tailwind/custom players (e.g. press4tv.st) & open Shadow DOM captions
+  function scanAndHideMatchingCaptionElements(rootContainer, activeText) {
+    if (!rootContainer || !settings.enabled || !settings.hideNativeSubtitles) return;
+    const normActive = normalizeForCaptionMatch(activeText);
+    if (normActive.length < 4) return;
+
+    const skipTags = new Set(['SCRIPT', 'STYLE', 'VIDEO', 'AUDIO', 'TRACK', 'SOURCE', 'SVG', 'PATH', 'IFRAME']);
+    let visited = 0;
+    const MAX_VISITED = 260;
+
+    const walk = (root) => {
+      if (!root || visited >= MAX_VISITED) return;
+      const children = root.children;
+      if (!children) return;
+      for (let i = 0; i < children.length && visited < MAX_VISITED; i++) {
+        const el = children[i];
+        if (!el || el.id === HOST_ID || skipTags.has(el.tagName)) continue;
+        visited++;
+
+        if (el.shadowRoot) {
+          walk(el.shadowRoot);
+        }
+
+        const rawTxt = el.textContent || '';
+        if (!rawTxt || rawTxt.length > 360) {
+          if (el.children && el.children.length) walk(el);
+          continue;
+        }
+        const normEl = normalizeForCaptionMatch(rawTxt);
+        if (
+          normEl.length >= 4 &&
+          (normEl === normActive ||
+            (normEl.length >= 6 && normActive.includes(normEl)) ||
+            (normActive.length >= 6 && normEl.includes(normActive) && normEl.length <= normActive.length * 1.6))
+        ) {
+          // Prefer hiding the deepest matching leaf container rather than the whole player wrapper
+          let childMatches = false;
+          if (el.children && el.children.length) {
+            for (let j = 0; j < el.children.length; j++) {
+              const cn = normalizeForCaptionMatch(el.children[j].textContent || '');
+              if (cn.length >= 4 && (cn === normActive || normActive.includes(cn) || cn.includes(normActive))) {
+                childMatches = true;
+                break;
+              }
+            }
+          }
+          if (childMatches) {
+            walk(el);
+          } else {
+            markDetectedNativeCaptionNode(el);
+          }
+        } else if (el.children && el.children.length) {
+          walk(el);
+        }
+      }
+    };
+
+    walk(rootContainer);
   }
 
   function syncNativeSubtitleVisibility() {
@@ -443,6 +555,38 @@
 
   // --- Subtitle Discovery Layers ---
 
+  function getSegmentGroupId(url, label) {
+    try {
+      const u = new URL(url, window.location.href);
+      const parts = u.pathname.split('/');
+      const last = parts.pop() || '';
+      // Treat numeric/chunked filenames (e.g. seg_001.vtt, 12.ttml) as segments of one track
+      if (/^(seg|chunk|part|frag|sub)?[-_]?\d+\.(vtt|ttml|xml|srt)$/i.test(last)) {
+        return `seg:${u.origin}${parts.join('/')}`;
+      }
+      return `net:${url}`;
+    } catch {
+      return `net:${url || label}`;
+    }
+  }
+
+  function registerSegmentedOrFullTrack(url, label, source, cues) {
+    const id = getSegmentGroupId(url, label);
+    const existing = tracksMap.get(id);
+    if (existing && id.startsWith('seg:')) {
+      const merged = Parser.normalizeCues ? Parser.normalizeCues([...existing.cues, ...cues]) : [...existing.cues, ...cues];
+      registerTrack({
+        id,
+        label: existing.label || label,
+        source,
+        lang: existing.lang,
+        cues: merged
+      });
+      return;
+    }
+    registerTrack({ id, label, source, cues });
+  }
+
   // Layer 1: Receive MAIN-world intercepted tracks & YouTube caption lists
   window.addEventListener(EVENT_IN, async (event) => {
     let msg;
@@ -456,12 +600,18 @@
     if (msg.kind === 'SUBTITLE_PAYLOAD' && msg.text) {
       const cues = Parser.parseSubtitles(msg.text, msg.url);
       if (cues.length) {
-        registerTrack({
-          id: `net:${msg.url || msg.label}`,
-          label: msg.label || '字幕',
-          source: msg.sourceType || 'network',
-          cues
-        });
+        registerSegmentedOrFullTrack(msg.url, msg.label || '字幕', msg.sourceType || 'network', cues);
+      }
+      return;
+    }
+
+    if (msg.kind === 'SUBTITLE_RESOURCE_URL' && msg.url) {
+      const resp = await sendRuntimeMessage({ type: 'FETCH_SUBTITLE_URL', url: msg.url });
+      if (resp?.ok && resp.text) {
+        const cues = Parser.parseSubtitles(resp.text, msg.url);
+        if (cues.length) {
+          registerSegmentedOrFullTrack(msg.url, msg.label || '字幕', 'resource', cues);
+        }
       }
       return;
     }
@@ -600,6 +750,14 @@
     pullCues();
     tt.addEventListener('cuechange', () => {
       pullCues();
+      if (settings.enabled && settings.hideNativeSubtitles && tt.mode === 'showing') {
+        hiddenByCueTapTracks.add(tt);
+        try {
+          tt.mode = 'hidden';
+        } catch {
+          // Ignore
+        }
+      }
       // Fallback for single-active-cue tracks
       if (!getActiveCues().length && tt.activeCues && tt.activeCues.length) {
         const liveText = Array.from(tt.activeCues)
@@ -624,27 +782,19 @@
     if (!container) return;
 
     const readDomCaptions = () => {
-      const nodes = container.querySelectorAll(DOM_CAPTION_QUERY);
       const hasTimedCues = getActiveCues().length > 0;
 
       if (hasTimedCues) {
-        // Hide custom third-party DOM caption nodes whose text matches the current active cue
         if (settings.enabled && settings.hideNativeSubtitles) {
-          const activeText = getCurrentOriginalText().toLowerCase();
+          const activeText = getCurrentOriginalText();
           if (activeText && activeText.length >= 4) {
-            for (const node of nodes) {
-              if (!node || node.id === HOST_ID) continue;
-              if (node.closest && node.closest(`#${HOST_ID}`)) continue;
-              const txt = Parser.cleanCueText(node.textContent || '').toLowerCase();
-              if (txt && txt.length >= 4 && txt.length <= 280 && (activeText.includes(txt) || txt.includes(activeText))) {
-                markDetectedNativeCaptionNode(node);
-              }
-            }
+            scanAndHideMatchingCaptionElements(container, activeText);
           }
         }
         return;
       }
 
+      const nodes = container.querySelectorAll(DOM_CAPTION_QUERY);
       const pieces = [];
       for (const node of nodes) {
         if (!node || node.id === HOST_ID) continue;
@@ -1074,7 +1224,7 @@
         display: flex;
         flex-direction: column;
         align-items: center;
-        gap: 4px;
+        gap: var(--lg-line-gap, 4px);
         min-width: min(148px, 60vw);
         padding: 10px 20px;
         border-radius: 16px;
@@ -1084,6 +1234,9 @@
         transition: filter 0.2s ease, opacity 0.2s ease;
       }
       .lg-sub-box.empty { display: none; }
+      .lg-root.swap-order .lg-sub-box {
+        flex-direction: column-reverse;
+      }
 
       /* Themes */
       .lg-root[data-theme="classic"] .lg-sub-box {
@@ -1131,12 +1284,26 @@
         text-shadow: 0 1px 5px rgba(0, 0, 0, 0.65);
       }
 
-      /* Listening blind mode */
+      /* Three-stage mask practice modes (hover subtitle to reveal) */
+      .lg-orig,
+      .lg-trans {
+        transition: filter 0.18s ease, opacity 0.18s ease;
+      }
+      .lg-root[data-mode="blur-trans"] .lg-sub-box .lg-trans {
+        filter: blur(8px);
+        opacity: 0.24;
+      }
+      .lg-root[data-mode="blur-orig"] .lg-sub-box .lg-orig {
+        filter: blur(8px);
+        opacity: 0.24;
+      }
       .lg-root[data-mode="listening"] .lg-sub-box .lg-orig,
       .lg-root[data-mode="listening"] .lg-sub-box .lg-trans {
         filter: blur(8px);
-        opacity: 0.28;
+        opacity: 0.26;
       }
+      .lg-root[data-mode="blur-trans"] .lg-sub-box:hover .lg-trans,
+      .lg-root[data-mode="blur-orig"] .lg-sub-box:hover .lg-orig,
       .lg-root[data-mode="listening"] .lg-sub-box:hover .lg-orig,
       .lg-root[data-mode="listening"] .lg-sub-box:hover .lg-trans {
         filter: none;
@@ -1181,14 +1348,76 @@
         color: #ffffff;
         outline: none;
       }
+      /* SRS Mastery Color Coding */
       .lg-word.saved {
         text-decoration: underline;
-        text-decoration-color: #34a853;
+        text-decoration-color: #facc15;
         text-decoration-thickness: 2px;
         text-underline-offset: 4px;
       }
+      .lg-word.saved-new {
+        text-decoration: underline;
+        text-decoration-color: #facc15;
+        text-decoration-thickness: 2px;
+        text-underline-offset: 4px;
+      }
+      .lg-word.saved-learning {
+        text-decoration: underline;
+        text-decoration-color: #60a5fa;
+        text-decoration-thickness: 2px;
+        text-underline-offset: 4px;
+      }
+      .lg-word.saved-mastered {
+        text-decoration: underline;
+        text-decoration-color: rgba(52, 211, 153, 0.52);
+        text-decoration-thickness: 1.5px;
+        text-underline-offset: 4px;
+      }
+      .lg-ruby {
+        ruby-position: over;
+        ruby-align: center;
+      }
+      .lg-rt {
+        font-size: 0.45em;
+        line-height: 1.05;
+        font-weight: 500;
+        opacity: 0.88;
+        letter-spacing: 0.02em;
+        user-select: none;
+      }
       .lg-punct {
         white-space: pre-wrap;
+      }
+
+      /* Hover Quick-Gloss Floating Tooltip (zero AI cost) */
+      .lg-gloss-tip {
+        pointer-events: none;
+        position: absolute;
+        left: 50%;
+        bottom: calc(100% + 10px);
+        transform: translateX(-50%);
+        max-width: min(320px, 82vw);
+        padding: 5px 11px;
+        border-radius: 999px;
+        background: linear-gradient(155deg, rgba(20, 28, 48, 0.82) 0%, rgba(10, 15, 28, 0.74) 100%);
+        border: 1px solid rgba(138, 180, 248, 0.34);
+        backdrop-filter: blur(18px) saturate(165%);
+        -webkit-backdrop-filter: blur(18px) saturate(165%);
+        color: #f8fafc;
+        font-size: 12.5px;
+        font-weight: 500;
+        line-height: 1.3;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+        z-index: 26;
+      }
+      .lg-gloss-tip.hidden { display: none; }
+      .lg-gloss-word {
+        font-weight: 700;
+        color: #a8c7fa;
+        margin-right: 6px;
       }
 
       @keyframes lgPopIn {
@@ -1455,6 +1684,10 @@
     const hudPill = createEl('div', 'lg-hud');
     container.appendChild(hudPill);
 
+    // Hover Quick-Gloss tooltip (zero AI quota)
+    const glossTip = createEl('div', 'lg-gloss-tip hidden');
+    container.appendChild(glossTip);
+
     // Popover
     const popover = createEl('div', 'lg-popover hidden');
     container.appendChild(popover);
@@ -1568,14 +1801,16 @@
 
     const modeBtn = createEl('button', 'lg-btn icon-pill', '一般');
     modeBtn.type = 'button';
-    modeBtn.title = '切換觀看模式：一般 / 每句暫停 / 單句循環 / 聽力盲聽';
+    modeBtn.title = '切換觀看模式：一般 / 每句暫停 / 單句循環 / 遮譯文 / 遮原文 / 雙語全遮';
     modeBtn.addEventListener('click', () => {
-      const order = ['normal', 'auto-pause', 'repeat', 'listening'];
+      const order = ['normal', 'auto-pause', 'repeat', 'blur-trans', 'blur-orig', 'listening'];
       const labels = {
         normal: '一般模式',
         'auto-pause': '每句暫停模式',
         repeat: '單句循環模式',
-        listening: '聽力盲聽模式'
+        'blur-trans': '遮譯文練習（懸停顯示）',
+        'blur-orig': '遮原文練習（懸停顯示）',
+        listening: '雙語全遮盲聽（懸停顯示）'
       };
       const next = order[(order.indexOf(settings.watchMode) + 1) % order.length];
       settings.watchMode = next;
@@ -1762,17 +1997,101 @@
       surface.addEventListener('pointerleave', onSurfaceLeave);
     }
 
+    // Hover Quick-Gloss controller (360ms delay, cached, zero AI quota)
+    let glossTimer = null;
+    let glossHoveredBtn = null;
+    let glossReqSeq = 0;
+
+    function hideGlossTip() {
+      clearTimeout(glossTimer);
+      glossTimer = null;
+      glossHoveredBtn = null;
+      glossReqSeq += 1;
+      glossTip.classList.add('hidden');
+    }
+
+    function positionGlossTip(anchorEl) {
+      if (!anchorEl || !anchorEl.isConnected) return;
+      const rootRect = container.getBoundingClientRect();
+      const btnRect = anchorEl.getBoundingClientRect();
+      if (!rootRect.width || !btnRect.width) return;
+      const centerX = btnRect.left - rootRect.left + btnRect.width / 2;
+      const clampedX = Math.max(60, Math.min(rootRect.width - 60, centerX));
+      const bottomOffset = Math.max(10, rootRect.bottom - btnRect.top + 8);
+      glossTip.style.left = `${Math.round(clampedX)}px`;
+      glossTip.style.bottom = `${Math.round(bottomOffset)}px`;
+    }
+
+    function renderGlossTip(word, meaning, anchorEl) {
+      if (!meaning || !popover.classList.contains('hidden')) return;
+      clearEl(glossTip);
+      glossTip.append(
+        createEl('span', 'lg-gloss-word', word),
+        document.createTextNode(meaning)
+      );
+      glossTip.classList.remove('hidden');
+      positionGlossTip(anchorEl);
+    }
+
+    origLine.addEventListener('pointerover', (e) => {
+      const btn = e.target?.closest ? e.target.closest('button.lg-word') : null;
+      if (!btn || btn === glossHoveredBtn) return;
+      hideGlossTip();
+      if (!settings.hoverQuickGloss || !popover.classList.contains('hidden')) return;
+      const word = (btn.dataset.word || btn.textContent || '').trim();
+      if (!word || word.length > 48) return;
+      glossHoveredBtn = btn;
+      const seq = ++glossReqSeq;
+      const track = getActiveTrack();
+      const srcLang = settings.sourceLang !== 'auto' ? settings.sourceLang : track?.lang || 'auto';
+      const cacheKey = `${srcLang}::${settings.targetLang}::${word.toLowerCase()}`;
+
+      glossTimer = setTimeout(async () => {
+        if (seq !== glossReqSeq || glossHoveredBtn !== btn || !btn.isConnected) return;
+        if (!popover.classList.contains('hidden')) return;
+        const cached = glossCache.get(cacheKey);
+        if (cached) {
+          renderGlossTip(word, cached, btn);
+          return;
+        }
+        const resp = await sendRuntimeMessage({
+          type: 'QUICK_GLOSS',
+          payload: { word, sourceLang: srcLang }
+        });
+        if (seq !== glossReqSeq || glossHoveredBtn !== btn || !btn.isConnected) return;
+        const meaning = (resp?.ok && resp.gloss) ? String(resp.gloss).trim() : '';
+        if (meaning) {
+          glossCache.set(cacheKey, meaning);
+          if (glossCache.size > 400) {
+            const firstKey = glossCache.keys().next().value;
+            glossCache.delete(firstKey);
+          }
+          renderGlossTip(word, meaning, btn);
+        }
+      }, 360);
+    });
+
+    origLine.addEventListener('pointerout', (e) => {
+      const btn = e.target?.closest ? e.target.closest('button.lg-word') : null;
+      if (!btn) return;
+      const rel = e.relatedTarget?.closest ? e.relatedTarget.closest('button.lg-word') : null;
+      if (rel !== btn) hideGlossTip();
+    });
+    origLine.addEventListener('pointerleave', hideGlossTip);
+
     // Delegated click & auto-pause handlers for subtitle words (avoids per-word closure allocations)
     origLine.addEventListener('pointerdown', (e) => {
       const btn = e.target?.closest ? e.target.closest('button.lg-word') : null;
       if (!btn) return;
       e.stopPropagation();
+      hideGlossTip();
       pauseVideoForPopover();
     });
     origLine.addEventListener('click', (e) => {
       const btn = e.target?.closest ? e.target.closest('button.lg-word') : null;
       if (!btn) return;
       e.stopPropagation();
+      hideGlossTip();
       const word = btn.dataset.word || btn.textContent || '';
       if (word) openWordPopover(word, origLine.dataset.raw || getCurrentOriginalText());
     });
@@ -1788,6 +2107,7 @@
 
     // Clear stuck hover state & resume hover-paused video when cursor exits an embedded iframe or window
     const onWindowExit = () => {
+      hideGlossTip();
       hideToolbarNow();
       resumeVideoFromHoverNow();
     };
@@ -1799,6 +2119,7 @@
     let startPct = bottomOffsetPct;
     dragHandle.addEventListener('pointerdown', (e) => {
       dragging = true;
+      hideGlossTip();
       clearTimeout(toolbarIdleTimer);
       clearTimeout(toolbarLeaveTimer);
       container.classList.add('bar-visible');
@@ -1838,6 +2159,7 @@
       const sel = root.getSelection ? root.getSelection() : window.getSelection();
       const phrase = sel ? String(sel.toString() || '').trim() : '';
       if (phrase && phrase.includes(' ') && phrase.length <= 90) {
+        hideGlossTip();
         openWordPopover(phrase, getCurrentOriginalText());
       }
     });
@@ -1876,6 +2198,8 @@
     ui = {
       container,
       hudPill,
+      glossTip,
+      hideGlossTip,
       popover,
       moreMenu,
       moreBtn,
@@ -2243,8 +2567,11 @@
     const resolvedTheme = rawTheme === 'comic' || rawTheme === 'high-contrast' ? 'amber' : rawTheme;
     ui.container.dataset.theme = resolvedTheme;
     ui.container.dataset.mode = settings.watchMode || 'normal';
+    ui.container.classList.toggle('swap-order', Boolean(settings.swapSubtitleOrder));
     ui.container.style.setProperty('--lg-font-size', `${settings.fontSize || 22}px`);
     ui.container.style.setProperty('--lg-trans-scale', String(settings.translationScale || 0.82));
+    const lineGap = Math.max(0, Math.min(20, Number(settings.subtitleLineGap ?? 4)));
+    ui.container.style.setProperty('--lg-line-gap', `${lineGap}px`);
 
     // Apply custom theme CSS variables
     const rgb = hexToRgb(settings.customBgColor || '#0f172a');
@@ -2270,7 +2597,9 @@
       normal: '一般',
       'auto-pause': '每句暫停',
       repeat: '單句循環',
-      listening: '聽力盲聽'
+      'blur-trans': '遮譯文',
+      'blur-orig': '遮原文',
+      listening: '雙語全遮'
     };
     ui.modeBtn.textContent = modeLabels[settings.watchMode] || '一般';
     ui.modeBtn.classList.toggle('active', settings.watchMode !== 'normal');
@@ -2285,32 +2614,161 @@
     return domFallbackText || '';
   }
 
+  function isJapaneseWithKanji(text, langHint) {
+    if (!text || !/[\u4E00-\u9FFF]/.test(text)) return false;
+    if (langHint && String(langHint).toLowerCase().startsWith('ja')) return true;
+    return /[\u3040-\u309F\u30A0-\u30FF]/.test(text);
+  }
+
+  function requestFurigana(sentence) {
+    if (!sentence || furiganaMap.has(sentence) || furiganaInFlight.has(sentence)) return;
+    furiganaInFlight.add(sentence);
+    sendRuntimeMessage({ type: 'GET_FURIGANA', payload: { sentence } })
+      .then((resp) => {
+        furiganaInFlight.delete(sentence);
+        const map = resp?.ok && resp.map && typeof resp.map === 'object' ? resp.map : {};
+        furiganaMap.set(sentence, map);
+        if (furiganaMap.size > 200) {
+          const oldest = furiganaMap.keys().next().value;
+          furiganaMap.delete(oldest);
+        }
+        if (Object.keys(map).length && getCurrentOriginalText() === sentence) {
+          renderCurrentSubtitle(true);
+        }
+      })
+      .catch(() => {
+        furiganaInFlight.delete(sentence);
+      });
+  }
+
+  function appendWordContentWithFurigana(btn, wordText, fMap) {
+    if (!fMap || !/[\u4E00-\u9FFF々ヶ]/.test(wordText)) {
+      btn.textContent = wordText;
+      return;
+    }
+    const parts = wordText.split(/([\u4E00-\u9FFF々ヶ]+)/g);
+    let hasRuby = false;
+    for (const part of parts) {
+      if (!part) continue;
+      const reading = fMap[part];
+      if (reading && reading !== part) {
+        const ruby = createEl('ruby', 'lg-ruby');
+        ruby.appendChild(document.createTextNode(part));
+        ruby.appendChild(createEl('rt', 'lg-rt', reading));
+        btn.appendChild(ruby);
+        hasRuby = true;
+      } else {
+        btn.appendChild(document.createTextNode(part));
+      }
+    }
+    if (!hasRuby) {
+      clearEl(btn);
+      btn.textContent = wordText;
+    }
+  }
+
+  function captureVideoThumbnail(video) {
+    if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return '';
+    try {
+      const targetW = 320;
+      const targetH = 180;
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return '';
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      const srcRatio = vw / vh;
+      const dstRatio = targetW / targetH;
+      let sx = 0;
+      let sy = 0;
+      let sw = vw;
+      let sh = vh;
+      if (srcRatio > dstRatio) {
+        sw = vh * dstRatio;
+        sx = (vw - sw) / 2;
+      } else {
+        sh = vw / dstRatio;
+        sy = (vh - sh) / 2;
+      }
+      ctx.drawImage(video, sx, sy, sw, sh, 0, 0, targetW, targetH);
+      let dataUrl = '';
+      try {
+        dataUrl = canvas.toDataURL('image/webp', 0.65);
+      } catch {
+        dataUrl = '';
+      }
+      if (!dataUrl || !dataUrl.startsWith('data:image/webp')) {
+        dataUrl = canvas.toDataURL('image/jpeg', 0.68);
+      }
+      return dataUrl && dataUrl.length <= 36000 ? dataUrl : '';
+    } catch {
+      // Cross-origin / Widevine DRM canvas taint — silently skip thumbnail
+      return '';
+    }
+  }
+
+  let nativeCaptionSweepTimer = null;
+
   function renderCurrentSubtitle(force) {
     if (!ui || !settings.enabled) return;
     const origText = getCurrentOriginalText();
     if (!origText) {
       ui.subBox.classList.add('empty');
+      ui.hideGlossTip?.();
       return;
     }
 
     ui.subBox.classList.remove('empty');
 
+    const origChanged = ui.origLine.dataset.raw !== origText;
+    if (origChanged) {
+      ui.hideGlossTip?.();
+      if (settings.hideNativeSubtitles) {
+        const container = shadowHost?.parentElement || (activeVideo ? findPlayerContainer(activeVideo) : null);
+        if (container) {
+          scanAndHideMatchingCaptionElements(container, origText);
+          clearTimeout(nativeCaptionSweepTimer);
+          nativeCaptionSweepTimer = setTimeout(() => {
+            if (settings.enabled && settings.hideNativeSubtitles && container.isConnected) {
+              scanAndHideMatchingCaptionElements(container, origText);
+            }
+          }, 90);
+        }
+      }
+    }
+
     // Render tokenized clickable words safely in a single DocumentFragment
-    if (force || ui.origLine.dataset.raw !== origText) {
+    if (force || origChanged) {
       ui.origLine.dataset.raw = origText;
       clearEl(ui.origLine);
       const track = getActiveTrack();
       const langHint = settings.sourceLang !== 'auto' ? settings.sourceLang : track?.lang || 'auto';
       const tokens = Parser.tokenizeText(origText, langHint);
-      const frag = document.createDocumentFragment();
+      const wantFurigana = Boolean(settings.showFurigana) && isJapaneseWithKanji(origText, langHint);
+      const fMap = wantFurigana ? furiganaMap.get(origText) : null;
+      if (wantFurigana && !fMap) {
+        requestFurigana(origText);
+      }
 
+      const frag = document.createDocumentFragment();
       for (const tok of tokens) {
         if (tok.isWord) {
-          const btn = createEl('button', 'lg-word', tok.text);
+          const btn = createEl('button', 'lg-word');
           btn.type = 'button';
           btn.dataset.word = tok.text;
-          if (savedWordsSet.has(tok.text.toLowerCase())) {
-            btn.classList.add('saved');
+          if (fMap) {
+            appendWordContentWithFurigana(btn, tok.text, fMap);
+          } else {
+            btn.textContent = tok.text;
+          }
+          const lower = tok.text.toLowerCase();
+          const mastery = savedWordsMap.get(lower);
+          if (mastery) {
+            btn.classList.add('saved', `saved-${mastery}`);
+          } else if (savedWordsSet.has(lower)) {
+            btn.classList.add('saved', 'saved-new');
           }
           frag.appendChild(btn);
         } else {
@@ -2454,6 +2912,7 @@
     };
     renderSaveBtn(isSaved);
     saveBtn.addEventListener('click', async () => {
+      const thumbnail = captureVideoThumbnail(activeVideo);
       const saveResp = await sendRuntimeMessage({
         type: 'SAVE_VOCAB',
         payload: {
@@ -2467,11 +2926,14 @@
           sourceLang: r.detectedLang || 'en',
           videoTitle: document.title || '',
           videoUrl: window.location.href,
-          timestamp: activeVideo ? Math.floor(activeVideo.currentTime) : 0
+          timestamp: activeVideo ? Math.floor(activeVideo.currentTime) : 0,
+          thumbnail
         }
       });
       if (saveResp?.ok) {
-        savedWordsSet.add(r.word.toLowerCase());
+        const lower = r.word.toLowerCase();
+        savedWordsSet.add(lower);
+        if (!savedWordsMap.has(lower)) savedWordsMap.set(lower, 'new');
         renderSaveBtn(true);
         renderCurrentSubtitle(true);
       }
@@ -2851,7 +3313,7 @@
         }
       });
       if (r?.ok) {
-        clearElement(save);
+        clearEl(save);
         save.classList.add('saved');
         save.appendChild(createSvgIcon('bookmarkCheck', 13));
         save.appendChild(createEl('span', '', '已儲存'));
@@ -2868,6 +3330,19 @@
     }, 12000);
   }
 
+  function applyWordLevels(words, wordLevels) {
+    savedWordsSet = new Set(Array.isArray(words) ? words : []);
+    savedWordsMap.clear();
+    if (wordLevels && typeof wordLevels === 'object') {
+      for (const [w, lvl] of Object.entries(wordLevels)) {
+        savedWordsMap.set(w, lvl);
+      }
+    }
+    for (const w of savedWordsSet) {
+      if (!savedWordsMap.has(w)) savedWordsMap.set(w, 'new');
+    }
+  }
+
   // --- Chrome Runtime Messages ---
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -2878,6 +3353,7 @@
       settings = { ...DEFAULT_SETTINGS, ...message.settings };
       if (targetChanged) {
         translationMap.clear();
+        glossCache.clear();
         pretranslateWindow(Math.max(0, lastCueIndex));
       }
       applyOverlaySettings();
@@ -2886,7 +3362,7 @@
     }
 
     if (message.type === 'VOCAB_UPDATED' && Array.isArray(message.words)) {
-      savedWordsSet = new Set(message.words);
+      applyWordLevels(message.words, message.wordLevels);
       renderCurrentSubtitle(true);
       return;
     }
@@ -2967,7 +3443,10 @@
       settings = { ...DEFAULT_SETTINGS, ...settingsResp.settings };
     }
     if (vocabResp?.ok && Array.isArray(vocabResp.vocab)) {
-      savedWordsSet = new Set(vocabResp.vocab.map((c) => c.normalizedWord));
+      applyWordLevels(
+        vocabResp.vocab.map((c) => c.normalizedWord),
+        vocabResp.wordLevels
+      );
     }
 
     // Request buffered subtitles captured by MAIN-world page-bridge before document_idle

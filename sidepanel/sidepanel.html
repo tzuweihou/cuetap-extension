@@ -11,17 +11,17 @@
     <div class="brand">
       <img src="../icons/icon-48.png" alt="" width="24" height="24">
       <div>
-        <h1>CueTap 學習中心</h1>
+        <h1 data-i18n="sidepanelTitle">CueTap 學習中心</h1>
       </div>
     </div>
     <button type="button" class="due-pill" id="due-pill" title="前往間隔重複記憶卡">0 張待複習</button>
   </header>
 
   <nav class="tabs" role="tablist" aria-label="學習中心分頁">
-    <button type="button" class="tab active" role="tab" aria-selected="true" data-tab="transcript">即時字幕</button>
-    <button type="button" class="tab" role="tab" aria-selected="false" data-tab="review">記憶卡</button>
-    <button type="button" class="tab" role="tab" aria-selected="false" data-tab="vocab">生字本</button>
-    <button type="button" class="tab" role="tab" aria-selected="false" data-tab="settings">AI 設定</button>
+    <button type="button" class="tab active" role="tab" aria-selected="true" data-tab="transcript" data-i18n="tabTranscript">即時字幕</button>
+    <button type="button" class="tab" role="tab" aria-selected="false" data-tab="review" data-i18n="tabReview">記憶卡</button>
+    <button type="button" class="tab" role="tab" aria-selected="false" data-tab="vocab" data-i18n="tabVocab">生字本</button>
+    <button type="button" class="tab" role="tab" aria-selected="false" data-tab="settings" data-i18n="tabSettings">AI 設定</button>
   </nav>
 
   <main class="panels">
@@ -33,7 +33,7 @@
             <circle cx="11" cy="11" r="7"/>
             <path d="m20 20-3.5-3.5"/>
           </svg>
-          <input type="search" id="transcript-search" class="input has-icon" placeholder="搜尋台詞關鍵字…">
+          <input type="search" id="transcript-search" class="input has-icon" placeholder="搜尋台詞關鍵字…" data-i18n-placeholder="searchTranscriptPlaceholder">
         </div>
         <button type="button" class="btn-secondary" id="btn-export-srt" title="匯出雙語 SRT">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -60,7 +60,7 @@
             <line x1="12" y1="5" x2="12" y2="19"/>
             <polyline points="19 12 12 19 5 12"/>
           </svg>
-          回到目前台詞
+          <span data-i18n="backToLiveBtn">回到目前台詞</span>
         </button>
       </div>
     </section>
@@ -78,7 +78,7 @@
             <circle cx="11" cy="11" r="7"/>
             <path d="m20 20-3.5-3.5"/>
           </svg>
-          <input type="search" id="vocab-search" class="input has-icon" placeholder="搜尋已儲存單字或例句…">
+          <input type="search" id="vocab-search" class="input has-icon" placeholder="搜尋已儲存單字或例句…" data-i18n-placeholder="searchVocabPlaceholder">
         </div>
         <button type="button" class="btn-secondary" id="btn-export-anki" title="匯出 Anki CSV">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -97,8 +97,8 @@
     <section class="panel" id="panel-settings" role="tabpanel">
       <form id="settings-form" class="settings-form">
         <div class="form-card">
-          <h2>AI 翻譯與文法解析引擎</h2>
-          <p class="hint">免費模式開箱即用雙語字幕與詞典。填入 Gemini / OpenAI 金鑰或啟用 Chrome 內建 AI 後，可解鎖上下文詞義與完整句子文法拆解。</p>
+          <h2 data-i18n="aiEngineHeading">AI 翻譯與文法解析引擎</h2>
+          <p class="hint">免費模式開箱即用雙語字幕與詞典。填入 Gemini / Groq / OpenAI 金鑰後，可解鎖上下文詞義與完整句子文法拆解。</p>
 
           <label class="field-label" for="ai-provider">翻譯 / 解析來源</label>
           <select id="ai-provider" class="input">
@@ -164,7 +164,7 @@
         </div>
 
         <div class="form-card">
-          <h2>播放與快捷鍵</h2>
+          <h2 data-i18n="playbackHeading">播放與快捷鍵</h2>
           <label class="toggle-row">
             <div class="toggle-text">
               <strong>啟用影片快捷鍵</strong>
@@ -187,11 +187,36 @@
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
             </svg>
-            測試連線
+            <span data-i18n="testConnectionBtn">測試連線</span>
           </button>
-          <button type="submit" class="btn-primary">儲存設定</button>
+          <button type="submit" class="btn-primary" data-i18n="saveSettingsBtn">儲存設定</button>
         </div>
         <div class="save-msg" id="save-msg" aria-live="polite"></div>
+
+        <div class="form-card">
+          <h2 data-i18n="backupHeading">生字本與設定備份</h2>
+          <p class="hint" data-i18n="backupHint">一鍵匯出 JSON 檔案跨裝置移轉生字卡與外觀設定（絕不包含 API Key）；匯入時會智慧合併生字並保留現有金鑰。</p>
+          <div class="backup-grid">
+            <button type="button" class="btn-secondary" id="btn-export-backup">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="7 10 12 15 17 10"/>
+                <line x1="12" y1="15" x2="12" y2="3"/>
+              </svg>
+              <span data-i18n="exportBackupBtn">匯出備份 JSON</span>
+            </button>
+            <button type="button" class="btn-secondary" id="btn-import-backup">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="17 8 12 3 7 8"/>
+                <line x1="12" y1="3" x2="12" y2="15"/>
+              </svg>
+              <span data-i18n="importBackupBtn">匯入還原 JSON</span>
+            </button>
+          </div>
+          <input type="file" id="input-import-backup" accept="application/json,.json" class="hidden">
+          <div class="backup-msg" id="backup-msg" aria-live="polite"></div>
+        </div>
 
         <div class="form-card sponsor-card">
           <div class="sponsor-head">
@@ -202,7 +227,7 @@
               <line x1="10" y1="2" x2="10" y2="4"/>
               <line x1="14" y1="2" x2="14" y2="4"/>
             </svg>
-            <h2>支持 CueTap 持續開發</h2>
+            <h2 data-i18n="sponsorHeading">支持 CueTap 持續開發</h2>
           </div>
           <p class="hint">CueTap 免費開源、無廣告且不追蹤個資。如果對你學語言有幫助，歡迎請開發者喝杯咖啡，支持後續維護與新功能！</p>
           <div class="sponsor-grid">

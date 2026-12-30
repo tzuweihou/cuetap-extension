@@ -6,6 +6,7 @@ import {
   WATCH_MODES
 } from '../shared/constants.js';
 import { isDue } from '../shared/srs.js';
+import { applyI18n, t } from '../shared/i18n.js';
 
 let currentSettings = { ...DEFAULT_SETTINGS };
 
@@ -26,10 +27,15 @@ const elCustomBlurVal = document.getElementById('custom-blur-val');
 const elModeGroup = document.getElementById('mode-group');
 const elFontSize = document.getElementById('font-size');
 const elFontSizeVal = document.getElementById('font-size-val');
+const elLineGap = document.getElementById('line-gap');
+const elLineGapVal = document.getElementById('line-gap-val');
 const elShowTrans = document.getElementById('show-translation');
+const elSwapOrder = document.getElementById('swap-order');
 const elHideNative = document.getElementById('hide-native');
 const elAutoPauseHover = document.getElementById('auto-pause-hover');
 const elAutoPause = document.getElementById('auto-pause-click');
+const elHoverGloss = document.getElementById('hover-gloss');
+const elShowFurigana = document.getElementById('show-furigana');
 const elStatusDot = document.getElementById('status-dot');
 const elStatusText = document.getElementById('status-text');
 const elVocabStats = document.getElementById('vocab-stats');
@@ -75,8 +81,12 @@ async function savePatch(patch) {
 function updateLivePreview(resolvedTheme) {
   if (!elPreviewBox) return;
   elPreviewBox.dataset.theme = resolvedTheme;
+  elPreviewBox.dataset.mode = currentSettings.watchMode || 'normal';
+  elPreviewBox.classList.toggle('swap-order', Boolean(currentSettings.swapSubtitleOrder));
   const scaledSize = Math.max(10.5, Math.min(16, (currentSettings.fontSize || 22) * 0.59));
+  const scaledGap = Math.max(0, Math.min(12, Number(currentSettings.subtitleLineGap ?? 4) * 0.65));
   elPreviewBox.style.setProperty('--pv-size', `${scaledSize.toFixed(1)}px`);
+  elPreviewBox.style.setProperty('--pv-gap', `${scaledGap.toFixed(1)}px`);
   elPreviewTrans.classList.toggle('hidden', !currentSettings.showTranslation);
 
   const rgb = hexToRgb(currentSettings.customBgColor || '#0f172a');
@@ -95,10 +105,18 @@ function syncUI() {
   elTargetLang.value = currentSettings.targetLang || 'zh-TW';
   elFontSize.value = String(currentSettings.fontSize || 22);
   elFontSizeVal.textContent = `${currentSettings.fontSize || 22}px`;
+  const gapVal = Number(currentSettings.subtitleLineGap ?? 4);
+  if (elLineGap) {
+    elLineGap.value = String(gapVal);
+    elLineGapVal.textContent = `${gapVal}px`;
+  }
   elShowTrans.checked = Boolean(currentSettings.showTranslation);
+  if (elSwapOrder) elSwapOrder.checked = Boolean(currentSettings.swapSubtitleOrder);
   elHideNative.checked = Boolean(currentSettings.hideNativeSubtitles);
   if (elAutoPauseHover) elAutoPauseHover.checked = Boolean(currentSettings.autoPauseOnSubtitleHover);
   elAutoPause.checked = Boolean(currentSettings.autoPauseOnWordClick);
+  if (elHoverGloss) elHoverGloss.checked = Boolean(currentSettings.hoverQuickGloss);
+  if (elShowFurigana) elShowFurigana.checked = Boolean(currentSettings.showFurigana);
 
   const resolvedTheme =
     currentSettings.theme === 'comic' || currentSettings.theme === 'high-contrast'
@@ -160,9 +178,9 @@ async function checkActiveTabStatus() {
     }
 
     elStatusDot.classList.remove('active');
-    elStatusText.textContent = '播放 YouTube 或任一有字幕影片即可啟用';
+    elStatusText.textContent = t('statusIdle', '播放 YouTube 或任一有字幕影片即可啟用');
   } catch {
-    elStatusText.textContent = '請於影音分頁播放影片以偵測字幕';
+    elStatusText.textContent = t('statusError', '請於影音分頁播放影片以偵測字幕');
   }
 }
 
@@ -177,6 +195,7 @@ async function loadVocabStats() {
 }
 
 async function init() {
+  applyI18n(document);
   populateSelect(elSourceLang, SOURCE_LANGUAGES);
   populateSelect(elTargetLang, TARGET_LANGUAGES);
 
@@ -194,13 +213,27 @@ async function init() {
     elFontSizeVal.textContent = `${val}px`;
     savePatch({ fontSize: val });
   });
+  elLineGap?.addEventListener('input', () => {
+    const val = Number(elLineGap.value);
+    elLineGapVal.textContent = `${val}px`;
+    savePatch({ subtitleLineGap: val });
+  });
   elShowTrans.addEventListener('change', () => savePatch({ showTranslation: elShowTrans.checked }));
+  elSwapOrder?.addEventListener('change', () =>
+    savePatch({ swapSubtitleOrder: elSwapOrder.checked })
+  );
   elHideNative.addEventListener('change', () => savePatch({ hideNativeSubtitles: elHideNative.checked }));
   elAutoPauseHover?.addEventListener('change', () =>
     savePatch({ autoPauseOnSubtitleHover: elAutoPauseHover.checked })
   );
   elAutoPause.addEventListener('change', () =>
     savePatch({ autoPauseOnWordClick: elAutoPause.checked })
+  );
+  elHoverGloss?.addEventListener('change', () =>
+    savePatch({ hoverQuickGloss: elHoverGloss.checked })
+  );
+  elShowFurigana?.addEventListener('change', () =>
+    savePatch({ showFurigana: elShowFurigana.checked })
   );
 
   if (elCustomOrigColor) {
@@ -239,12 +272,12 @@ async function init() {
         resetArmed = true;
         elResetBtn.classList.add('confirming');
         elResetBtn.classList.remove('done');
-        elResetBtn.textContent = '確認還原？';
+        elResetBtn.textContent = t('resetConfirm', '確認還原？');
         clearTimeout(resetConfirmTimer);
         resetConfirmTimer = setTimeout(() => {
           resetArmed = false;
           elResetBtn.classList.remove('confirming');
-          elResetBtn.textContent = '還原預設';
+          elResetBtn.textContent = t('resetDefaultsBtn', '還原預設');
         }, 3500);
         return;
       }
@@ -268,8 +301,12 @@ async function init() {
         watchMode: DEFAULT_SETTINGS.watchMode,
         fontSize: DEFAULT_SETTINGS.fontSize,
         translationScale: DEFAULT_SETTINGS.translationScale,
+        swapSubtitleOrder: DEFAULT_SETTINGS.swapSubtitleOrder,
+        subtitleLineGap: DEFAULT_SETTINGS.subtitleLineGap,
         autoPauseOnWordClick: DEFAULT_SETTINGS.autoPauseOnWordClick,
         autoPauseOnSubtitleHover: DEFAULT_SETTINGS.autoPauseOnSubtitleHover,
+        hoverQuickGloss: DEFAULT_SETTINGS.hoverQuickGloss,
+        showFurigana: DEFAULT_SETTINGS.showFurigana,
         shortcutsEnabled: DEFAULT_SETTINGS.shortcutsEnabled,
         slowPlaybackRate: DEFAULT_SETTINGS.slowPlaybackRate,
         subtitleUseFreeEngine: DEFAULT_SETTINGS.subtitleUseFreeEngine
@@ -277,10 +314,10 @@ async function init() {
 
       await savePatch(resetPatch);
       elResetBtn.classList.add('done');
-      elResetBtn.textContent = '已還原 ✓';
+      elResetBtn.textContent = t('resetDone', '已還原 ✓');
       setTimeout(() => {
         elResetBtn.classList.remove('done');
-        elResetBtn.textContent = '還原預設';
+        elResetBtn.textContent = t('resetDefaultsBtn', '還原預設');
       }, 2000);
     });
   }

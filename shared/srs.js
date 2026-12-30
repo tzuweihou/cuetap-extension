@@ -6,6 +6,13 @@
 const MINUTE_MS = 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+export function sanitizeThumbnail(raw) {
+  const s = String(raw || '').trim();
+  if (!s || s.length > 36000) return '';
+  if (!/^data:image\/(webp|jpeg|png);base64,[A-Za-z0-9+/=]+$/.test(s)) return '';
+  return s;
+}
+
 export function createCard({
   word,
   normalizedWord,
@@ -18,7 +25,8 @@ export function createCard({
   sourceLang = 'en',
   videoTitle = '',
   videoUrl = '',
-  timestamp = 0
+  timestamp = 0,
+  thumbnail = ''
 }) {
   const now = Date.now();
   return {
@@ -35,6 +43,7 @@ export function createCard({
     videoTitle: String(videoTitle || '').trim(),
     videoUrl: String(videoUrl || '').trim(),
     timestamp: Number(timestamp) || 0,
+    thumbnail: sanitizeThumbnail(thumbnail),
     createdAt: now,
     reps: 0,
     intervalDays: 0,
@@ -42,6 +51,15 @@ export function createCard({
     lapses: 0,
     dueAt: now
   };
+}
+
+export function getCardMastery(card) {
+  if (!card) return 'new';
+  const reps = Number(card.reps) || 0;
+  const intervalDays = Number(card.intervalDays) || 0;
+  if (reps === 0) return 'new';
+  if (reps >= 3 && intervalDays >= 14) return 'mastered';
+  return 'learning';
 }
 
 export function previewIntervals(card) {

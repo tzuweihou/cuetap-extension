@@ -1,8 +1,20 @@
 import { DEFAULT_SETTINGS, LEGACY_STORAGE_KEYS, STORAGE_KEYS } from '../shared/constants.js';
-import { createCard, reviewCard } from '../shared/srs.js';
+import { createCard, getCardMastery, reviewCard, sanitizeThumbnail } from '../shared/srs.js';
 
 const CACHE_KEY = 'cuetap_trans_cache_v1';
+const FURIGANA_CACHE_KEY = 'cuetap_furigana_cache_v1';
 const MAX_CACHE_ENTRIES = 600;
+const SECRET_SETTING_KEYS = new Set(['geminiApiKey', 'groqApiKey', 'openaiApiKey']);
+
+function buildWordLevels(vocab) {
+  const map = {};
+  for (const c of vocab || []) {
+    if (c && c.normalizedWord) {
+      map[c.normalizedWord] = getCardMastery(c);
+    }
+  }
+  return map;
+}
 
 async function getSettings() {
   const res = await chrome.storage.local.get([STORAGE_KEYS.SETTINGS, LEGACY_STORAGE_KEYS.SETTINGS]);
@@ -495,6 +507,191 @@ Return strict JSON:
   };
 }
 
+let memFuriganaCache = null;
+
+function romajiToHiragana(raw) {
+  let s = String(raw || '')
+    .toLowerCase()
+    .replace(/ā/g, 'aa')
+    .replace(/ī/g, 'ii')
+    .replace(/ū/g, 'uu')
+    .replace(/ē/g, 'ee')
+    .replace(/ō/g, 'ou')
+    .replace(/[^a-z'\-\s]/g, '');
+
+  const table = [
+    ['kya', 'きゃ'], ['kyu', 'きゅ'], ['kyo', 'きょ'],
+    ['gya', 'ぎゃ'], ['gyu', 'ぎゅ'], ['gyo', 'ぎょ'],
+    ['sha', 'しゃ'], ['shu', 'しゅ'], ['sho', 'しょ'], ['shi', 'し'],
+    ['sya', 'しゃ'], ['syu', 'しゅ'], ['syo', 'しょ'],
+    ['cha', 'ちゃ'], ['chu', 'ちゅ'], ['cho', 'ちょ'], ['chi', 'ち'],
+    ['tya', 'ちゃ'], ['tyu', 'ちゅ'], ['tyo', 'ちょ'], ['tsu', 'つ'],
+    ['nya', 'にゃ'], ['nyu', 'にゅ'], ['nyo', 'にょ'],
+    ['hya', 'ひゃ'], ['hyu', 'ひゅ'], ['hyo', 'ひょ'],
+    ['bya', 'びゃ'], ['byu', 'びゅ'], ['byo', 'びょ'],
+    ['pya', 'ぴゃ'], ['pyu', 'ぴゅ'], ['pyo', 'ぴょ'],
+    ['mya', 'みゃ'], ['myu', 'みゅ'], ['myo', 'みょ'],
+    ['rya', 'りゃ'], ['ryu', 'りゅ'], ['ryo', 'りょ'],
+    ['ja', 'じゃ'], ['ju', 'じゅ'], ['jo', 'じょ'], ['ji', 'じ'],
+    ['ka', 'か'], ['ki', 'き'], ['ku', 'く'], ['ke', 'け'], ['ko', 'こ'],
+    ['ga', 'が'], ['gi', 'ぎ'], ['gu', 'ぐ'], ['ge', 'げ'], ['go', 'ご'],
+    ['sa', 'さ'], ['si', 'し'], ['su', 'す'], ['se', 'せ'], ['so', 'そ'],
+    ['za', 'ざ'], ['zi', 'じ'], ['zu', 'ず'], ['ze', 'ぜ'], ['zo', 'ぞ'],
+    ['ta', 'た'], ['ti', 'ち'], ['tu', 'つ'], ['te', 'て'], ['to', 'と'],
+    ['da', 'だ'], ['di', 'ぢ'], ['du', 'づ'], ['de', 'で'], ['do', 'ど'],
+    ['na', 'な'], ['ni', 'に'], ['nu', 'ぬ'], ['ne', 'ね'], ['no', 'の'],
+    ['ha', 'は'], ['hi', 'ひ'], ['fu', 'ふ'], ['hu', 'ふ'], ['he', 'へ'], ['ho', 'ほ'],
+    ['ba', 'ば'], ['bi', 'び'], ['bu', 'ぶ'], ['be', 'べ'], ['bo', 'ぼ'],
+    ['pa', 'ぱ'], ['pi', 'ぴ'], ['pu', 'ぷ'], ['pe', 'ぺ'], ['po', 'ぽ'],
+    ['ma', 'ま'], ['mi', 'み'], ['mu', 'む'], ['me', 'め'], ['mo', 'も'],
+    ['ya', 'や'], ['yu', 'ゆ'], ['yo', 'よ'],
+    ['ra', 'ら'], ['ri', 'り'], ['ru', 'る'], ['re', 'れ'], ['ro', 'ろ'],
+    ['wa', 'わ'], ['wo', 'を'],
+    ['a', 'あ'], ['i', 'い'], ['u', 'う'], ['e', 'え'], ['o', 'お']
+  ];
+
+  let out = '';
+  let i = 0;
+  while (i < s.length) {
+    const ch = s[i];
+    if (ch === "'" || ch === '-' || ch === ' ') {
+      i += 1;
+      continue;
+    }
+    // Geminate consonant (sokuon っ)
+    if (i + 1 < s.length && ch === s[i + 1] && /[bcdfghjklmpqrstvwxyz]/.test(ch) && ch !== 'n') {
+      out += 'っ';
+      i += 1;
+      continue;
+    }
+    if (ch === 't' && s.slice(i, i + 3) === 'tch') {
+      out += 'っ';
+      i += 1;
+      continue;
+    }
+    let matched = false;
+    for (const [rom, kana] of table) {
+      if (s.startsWith(rom, i)) {
+        out += kana;
+        i += rom.length;
+        matched = true;
+        break;
+      }
+    }
+    if (matched) continue;
+    if (ch === 'n') {
+      out += 'ん';
+      i += 1;
+      continue;
+    }
+    i += 1;
+  }
+  return out;
+}
+
+async function handleQuickGloss(payload) {
+  const settings = await getSettings();
+  const word = String(payload?.word || '').trim();
+  if (!word) return { gloss: '' };
+  const targetLang = settings.targetLang || 'zh-TW';
+  const sourceLang = payload?.sourceLang || settings.sourceLang || 'auto';
+  const cache = await getTranslationCache();
+  const cacheKey = `gloss|${targetLang}|${word.toLowerCase()}`;
+  if (cache[cacheKey]) {
+    return { gloss: cache[cacheKey] };
+  }
+  try {
+    const res = await googleTranslateSingle(word, targetLang, sourceLang);
+    const gloss = String(res.translated || '').trim();
+    if (gloss) {
+      cache[cacheKey] = gloss;
+      await saveTranslationCache(cache);
+    }
+    return { gloss, detectedLang: res.detectedLang || '' };
+  } catch {
+    return { gloss: '' };
+  }
+}
+
+async function fetchJapaneseTokenReading(kanjiWord) {
+  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=ja&tl=ja&dt=rm&q=${encodeURIComponent(kanjiWord)}`;
+  const resp = await fetch(url);
+  if (!resp.ok) return '';
+  const data = await resp.json();
+  const romaji = data?.[0]?.[0]?.[3] || data?.[0]?.[1]?.[3] || '';
+  if (!romaji) return '';
+  return romajiToHiragana(romaji);
+}
+
+async function handleGetFurigana(payload) {
+  const sentence = String(payload?.sentence || '').trim();
+  if (!sentence || !/[\u4E00-\u9FFF]/.test(sentence)) return { map: {} };
+
+  if (!memFuriganaCache) {
+    try {
+      const res = await chrome.storage.session.get(FURIGANA_CACHE_KEY);
+      memFuriganaCache = res[FURIGANA_CACHE_KEY] || {};
+    } catch {
+      memFuriganaCache = {};
+    }
+  }
+  if (memFuriganaCache[sentence]) {
+    return { map: memFuriganaCache[sentence] };
+  }
+
+  const kanjiRuns = [...new Set(sentence.match(/[\u4E00-\u9FFF々ヶ]+/g) || [])].slice(0, 12);
+  if (!kanjiRuns.length) return { map: {} };
+
+  const settings = await getSettings();
+  let readingsMap = {};
+
+  if (hasAiConfigured(settings) && !settings.subtitleUseFreeEngine) {
+    try {
+      const prompt = `Provide hiragana furigana readings for each Japanese kanji segment in this sentence: "${sentence}".
+Segments: ${JSON.stringify(kanjiRuns)}
+Return strict JSON: {"readings": {"漢字": "かんじ"}}`;
+      const ai = await callAIJson(prompt, settings);
+      if (ai && ai.readings && typeof ai.readings === 'object') {
+        for (const k of kanjiRuns) {
+          const r = String(ai.readings[k] || '').trim();
+          if (r && r !== k) readingsMap[k] = r;
+        }
+      }
+    } catch {
+      // Fallback to free romaji reading below
+    }
+  }
+
+  if (!Object.keys(readingsMap).length) {
+    const entries = await Promise.all(
+      kanjiRuns.map(async (k) => {
+        try {
+          const reading = await fetchJapaneseTokenReading(k);
+          return [k, reading];
+        } catch {
+          return [k, ''];
+        }
+      })
+    );
+    for (const [k, r] of entries) {
+      if (r && r !== k) readingsMap[k] = r;
+    }
+  }
+
+  if (Object.keys(readingsMap).length) {
+    memFuriganaCache[sentence] = readingsMap;
+    const keys = Object.keys(memFuriganaCache);
+    if (keys.length > 300) {
+      const next = {};
+      for (const k of keys.slice(keys.length - 220)) next[k] = memFuriganaCache[k];
+      memFuriganaCache = next;
+    }
+    chrome.storage.session.set({ [FURIGANA_CACHE_KEY]: memFuriganaCache }).catch(() => {});
+  }
+
+  return { map: readingsMap };
+}
+
 async function broadcastToAllTabs(message) {
   try {
     const tabs = await chrome.tabs.query({});
@@ -589,6 +786,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           sendResponse({ ok: true, result });
           return;
         }
+        case 'QUICK_GLOSS': {
+          const result = await handleQuickGloss(message.payload || {});
+          sendResponse({ ok: true, ...result });
+          return;
+        }
+        case 'GET_FURIGANA': {
+          const result = await handleGetFurigana(message.payload || {});
+          sendResponse({ ok: true, ...result });
+          return;
+        }
         case 'ANALYZE_GRAMMAR': {
           const result = await handleAnalyzeGrammar(message.payload || {});
           sendResponse({ ok: true, result });
@@ -611,7 +818,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
         case 'GET_VOCAB': {
           const vocab = await getVocab();
-          sendResponse({ ok: true, vocab });
+          sendResponse({ ok: true, vocab, wordLevels: buildWordLevels(vocab) });
           return;
         }
         case 'SAVE_VOCAB': {
@@ -622,6 +829,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             sendResponse({ ok: false, error: 'Missing word' });
             return;
           }
+          const cleanThumb = sanitizeThumbnail(p.thumbnail);
           const existingIdx = vocab.findIndex((c) => c.normalizedWord === norm);
           let savedCard;
           if (existingIdx >= 0) {
@@ -635,12 +843,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               sentenceTranslation: p.sentenceTranslation || vocab[existingIdx].sentenceTranslation,
               videoTitle: p.videoTitle || vocab[existingIdx].videoTitle,
               videoUrl: p.videoUrl || vocab[existingIdx].videoUrl,
-              timestamp: p.timestamp ?? vocab[existingIdx].timestamp
+              timestamp: p.timestamp ?? vocab[existingIdx].timestamp,
+              thumbnail: cleanThumb || vocab[existingIdx].thumbnail || ''
             };
             vocab[existingIdx] = savedCard;
           } else {
             savedCard = createCard({
               ...p,
+              thumbnail: cleanThumb,
               videoUrl: p.videoUrl || sender?.tab?.url || '',
               videoTitle: p.videoTitle || sender?.tab?.title || ''
             });
@@ -649,7 +859,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           await setVocab(vocab);
           await broadcastToAllTabs({
             type: 'VOCAB_UPDATED',
-            words: vocab.map((c) => c.normalizedWord)
+            words: vocab.map((c) => c.normalizedWord),
+            wordLevels: buildWordLevels(vocab)
           });
           sendResponse({ ok: true, card: savedCard, count: vocab.length });
           return;
@@ -660,7 +871,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           await setVocab(filtered);
           await broadcastToAllTabs({
             type: 'VOCAB_UPDATED',
-            words: filtered.map((c) => c.normalizedWord)
+            words: filtered.map((c) => c.normalizedWord),
+            wordLevels: buildWordLevels(filtered)
           });
           sendResponse({ ok: true, vocab: filtered });
           return;
@@ -674,7 +886,101 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           }
           vocab[idx] = reviewCard(vocab[idx], message.rating);
           await setVocab(vocab);
+          await broadcastToAllTabs({
+            type: 'VOCAB_UPDATED',
+            words: vocab.map((c) => c.normalizedWord),
+            wordLevels: buildWordLevels(vocab)
+          });
           sendResponse({ ok: true, card: vocab[idx], vocab });
+          return;
+        }
+        case 'EXPORT_BACKUP': {
+          const [settings, vocab] = await Promise.all([getSettings(), getVocab()]);
+          const safeSettings = {};
+          for (const [k, v] of Object.entries(settings)) {
+            if (!SECRET_SETTING_KEYS.has(k)) safeSettings[k] = v;
+          }
+          sendResponse({
+            ok: true,
+            backup: {
+              app: 'CueTap',
+              schemaVersion: 1,
+              exportedAt: new Date().toISOString(),
+              settings: safeSettings,
+              vocab
+            }
+          });
+          return;
+        }
+        case 'IMPORT_BACKUP': {
+          const raw = message.payload;
+          if (!raw || typeof raw !== 'object') {
+            sendResponse({ ok: false, error: '無效的備份檔格式' });
+            return;
+          }
+          const currentSettings = await getSettings();
+          const nextSettings = { ...currentSettings };
+          if (raw.settings && typeof raw.settings === 'object') {
+            for (const [k, v] of Object.entries(raw.settings)) {
+              if (k in DEFAULT_SETTINGS && !SECRET_SETTING_KEYS.has(k)) {
+                nextSettings[k] = v;
+              }
+            }
+            await chrome.storage.local.set({ [STORAGE_KEYS.SETTINGS]: nextSettings });
+            await broadcastToAllTabs({ type: 'SETTINGS_CHANGED', settings: nextSettings });
+          }
+
+          let importedCount = 0;
+          const currentVocab = await getVocab();
+          const byWord = new Map(currentVocab.map((c) => [c.normalizedWord, c]));
+          if (Array.isArray(raw.vocab)) {
+            for (const item of raw.vocab.slice(0, 5000)) {
+              if (!item || !item.word) continue;
+              const norm = String(item.normalizedWord || item.word).trim().toLowerCase();
+              if (!norm) continue;
+              if (!byWord.has(norm)) {
+                const card = createCard({
+                  word: item.word,
+                  normalizedWord: norm,
+                  meaning: item.meaning || '',
+                  contextMeaning: item.contextMeaning || '',
+                  phonetic: item.phonetic || '',
+                  pos: item.pos || '',
+                  sentence: item.sentence || '',
+                  sentenceTranslation: item.sentenceTranslation || '',
+                  sourceLang: item.sourceLang || 'en',
+                  videoTitle: item.videoTitle || '',
+                  videoUrl: item.videoUrl || '',
+                  timestamp: item.timestamp || 0,
+                  thumbnail: item.thumbnail || ''
+                });
+                card.reps = Number(item.reps) || 0;
+                card.intervalDays = Number(item.intervalDays) || 0;
+                card.ease = Number(item.ease) || 2.5;
+                card.lapses = Number(item.lapses) || 0;
+                card.dueAt = Number(item.dueAt) || Date.now();
+                if (Number(item.createdAt)) card.createdAt = Number(item.createdAt);
+                byWord.set(norm, card);
+                importedCount++;
+              }
+            }
+          }
+          const mergedVocab = Array.from(byWord.values()).sort(
+            (a, b) => (b.createdAt || 0) - (a.createdAt || 0)
+          );
+          await setVocab(mergedVocab);
+          await broadcastToAllTabs({
+            type: 'VOCAB_UPDATED',
+            words: mergedVocab.map((c) => c.normalizedWord),
+            wordLevels: buildWordLevels(mergedVocab)
+          });
+          sendResponse({
+            ok: true,
+            importedCount,
+            totalVocab: mergedVocab.length,
+            settings: nextSettings,
+            vocab: mergedVocab
+          });
           return;
         }
         case 'UPDATE_TRANSCRIPT': {
