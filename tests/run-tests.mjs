@@ -151,11 +151,13 @@ const jsFiles = [
   'content/page-bridge.js',
   'content/subtitle-parser.js',
   'content/overlay.js',
+  'offscreen/audio-sync.js',
   'popup/popup.js',
   'sidepanel/sidepanel.js',
   'shared/constants.js',
   'shared/srs.js',
-  'shared/i18n.js'
+  'shared/i18n.js',
+  'shared/sync-engine.js'
 ];
 for (const rel of jsFiles) {
   const code = fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -188,11 +190,13 @@ assert.ok(swCode.includes("https://api.groq.com/openai/v1"), 'Service worker mus
 assert.ok(swCode.includes('flushTranslationCacheToStorage'), 'Service worker must coalesce translation cache writes');
 assert.ok(swCode.includes("case 'EXPORT_BACKUP'") && swCode.includes("case 'IMPORT_BACKUP'"), 'Service worker must support JSON backup/restore');
 assert.ok(swCode.includes("case 'QUICK_GLOSS'") && swCode.includes("case 'GET_FURIGANA'"), 'Service worker must handle QUICK_GLOSS and GET_FURIGANA');
+assert.ok(swCode.includes("case 'RUN_AUTO_SYNC'") && swCode.includes('whisper-large-v3-turbo'), 'Service worker must support Auto-Sync with Groq Whisper');
 
 const spCode = fs.readFileSync(path.join(ROOT, 'sidepanel/sidepanel.js'), 'utf8');
 assert.ok(spCode.includes('configureChromeAiOption'), 'Side panel must hide chrome-ai on unsupported browsers like Edge');
 assert.ok(spCode.includes('renderedCueNodes'), 'Side panel must incrementally patch transcript translations');
 assert.ok(spCode.includes('EXPORT_BACKUP') && spCode.includes('IMPORT_BACKUP'), 'Side panel must expose JSON backup/restore');
+assert.ok(spCode.includes('ALIGN_TO_CUE') && spCode.includes('RUN_AUTO_SYNC'), 'Side panel must expose Auto-Sync and per-cue align controls');
 assert.ok(overlayCode.includes('scheduleVideoScan') && overlayCode.includes('scheduleDomScan'), 'Overlay observers must be throttled');
 assert.ok(overlayCode.includes('pauseVideoForHover') && overlayCode.includes('createGrammarSentenceRow'), 'Overlay must support hover-pause and grammar sentence TTS');
 
@@ -215,4 +219,83 @@ for (const loc of locales) {
   }
 }
 
-console.log('✅ All 13 CueTap v1.4.0 verification suites passed!');
+// 14. Verify 3-in-1 Auto-Sync Engine (Linear FPS drift, AI STT fuzzy match, Local VAD correlation)
+const { computeLinearSync, alignByTranscriptMatch, alignByVadCorrelation } = await import('../shared/sync-engine.js');
+assert.ok(fs.existsSync(path.join(ROOT, 'offscreen/audio-sync.html')), 'Offscreen HTML missing');
+assert.ok(manifest.permissions.includes('tabCapture') && manifest.permissions.includes('offscreen'), 'Must declare tabCapture & offscreen permissions');
+
+// 14a. 1-point offset & 2-point 23.976->25fps linear drift
+const onePt = computeLinearSync([{ videoTime: 100, cueTime: 103.5 }]);
+assert.equal(onePt.mode, 'offset');
+assert.equal(onePt.offsetSec, 3.5);
+assert.equal(onePt.syncRate, 1);
+
+const twoPt = computeLinearSync([
+  { videoTime: 100, cueTime: 104.27 },
+  { videoTime: 1100, cueTime: 1146.97 }
+]);
+assert.equal(twoPt.mode, 'drift');
+assert.ok(Math.abs(twoPt.syncRate - 1.0427) < 0.001, `Expected ~1.0427 drift rate, got ${twoPt.syncRate}`);
+assert.equal(twoPt.fpsHint, '23.976→25fps');
+
+// 14b. AI STT fuzzy transcript alignment (English shifted +32.4s & Japanese shifted -18.5s)
+const enCues = [
+  { start: 100.0, end: 103.0, text: 'Welcome back to the laboratory.' },
+  { start: 132.4, end: 135.8, text: 'With great power comes great responsibility.' },
+  { start: 136.5, end: 139.2, text: 'We have to protect everyone in New York.' },
+  { start: 145.0, end: 148.0, text: 'Let us head back before dark.' }
+];
+const sttEn = alignByTranscriptMatch(
+  [
+    { start: 0.0, end: 3.1, text: 'with great power comes great responsibility' },
+    { start: 4.1, end: 6.8, text: 'we have to protect everyone in new york' }
+  ],
+  enCues,
+  100.0
+);
+assert.equal(sttEn.ok, true, 'English STT alignment should succeed');
+assert.ok(Math.abs(sttEn.offsetSec - 32.4) < 0.25, `Expected offset ~32.4s, got ${sttEn.offsetSec}`);
+
+const jaCues = [
+  { start: 50.0, end: 53.0, text: '今日は本当にありがとう。' },
+  { start: 81.5, end: 85.0, text: 'いつか必ずまた会えるよね、約束だよ。' },
+  { start: 90.0, end: 93.0, text: 'また明日学校でね。' }
+];
+const sttJa = alignByTranscriptMatch(
+  [{ start: 0.0, end: 3.2, text: 'いつか必ずまた会えるよね約束だよ' }],
+  jaCues,
+  100.0
+);
+assert.equal(sttJa.ok, true, 'Japanese STT alignment should succeed');
+assert.ok(Math.abs(sttJa.offsetSec - (-18.5)) < 0.25, `Expected offset ~-18.5s, got ${sttJa.offsetSec}`);
+
+// 14c. Local offline VAD cross-correlation recovery (true offset = +4.2s)
+const vadCues = [
+  { start: 101.0, end: 102.5, text: 'Line 1' },
+  { start: 105.2, end: 107.4, text: 'Line 2' },
+  { start: 109.2, end: 111.0, text: 'Line 3' },
+  { start: 113.2, end: 115.6, text: 'Line 4' },
+  { start: 118.0, end: 120.0, text: 'Line 5' }
+];
+// Simulate audio captured starting at videoTime=100s where subtitles are 4.2s late (offset=+4.2s)
+const trueShift = 4.2;
+const vadEnv = [];
+for (let f = 0; f < 120; f++) {
+  const cueT = 100 + f * 0.1 + trueShift;
+  const speaking = vadCues.some((c) => cueT >= c.start && cueT <= c.end);
+  vadEnv.push(speaking ? 0.92 : 0.05);
+}
+const vadRes = alignByVadCorrelation(vadEnv, 100, vadCues, 100.0, { maxShiftSec: 20 });
+assert.equal(vadRes.ok, true, 'Local VAD alignment should succeed');
+assert.ok(Math.abs(vadRes.offsetSec - trueShift) <= 0.25, `Expected VAD offset ~${trueShift}s, got ${vadRes.offsetSec}`);
+
+// 14d. Exported SRT respects syncRate + offsetSec
+const syncedSrt = Parser.exportSubtitles(
+  [{ start: 10.0, end: 12.0, text: 'Hello' }],
+  new Map(),
+  'srt',
+  { offsetSec: 2.0, syncRate: 1.0 }
+);
+assert.ok(syncedSrt.includes('00:00:08,000 --> 00:00:10,000'), 'Exported SRT should apply sync offset');
+
+console.log('✅ All 14 CueTap v1.5.0 verification suites passed!');

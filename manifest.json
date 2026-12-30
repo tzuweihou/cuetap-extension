@@ -3,7 +3,7 @@
   "default_locale": "zh_TW",
   "name": "__MSG_extName__",
   "short_name": "CueTap",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "__MSG_extDescription__",
   "icons": {
     "16": "icons/icon-16.png",
@@ -32,7 +32,9 @@
     "storage",
     "tabs",
     "sidePanel",
-    "contextMenus"
+    "contextMenus",
+    "tabCapture",
+    "offscreen"
   ],
   "host_permissions": [
     "http://*/*",

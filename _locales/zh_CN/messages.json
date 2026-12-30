@@ -40,5 +40,6 @@
   "backupHint": { "message": "一键导出 JSON 文件跨设备迁移生词卡与外观设置（绝不包含 API Key）；导入时智能合并生词并保留现有密钥。" },
   "exportBackupBtn": { "message": "导出备份 JSON" },
   "importBackupBtn": { "message": "导入还原 JSON" },
-  "sponsorHeading": { "message": "支持 CueTap 持续开发" }
+  "sponsorHeading": { "message": "支持 CueTap 持续开发" },
+  "autoSyncBtn": { "message": "自动对轴" }
 }

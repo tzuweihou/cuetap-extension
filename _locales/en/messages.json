@@ -40,5 +40,6 @@
   "backupHint": { "message": "Export vocabulary and preferences to JSON (API keys are never exported). Importing merges words and keeps existing keys." },
   "exportBackupBtn": { "message": "Export JSON" },
   "importBackupBtn": { "message": "Import JSON" },
-  "sponsorHeading": { "message": "Support CueTap Development" }
+  "sponsorHeading": { "message": "Support CueTap Development" },
+  "autoSyncBtn": { "message": "Auto-Sync" }
 }

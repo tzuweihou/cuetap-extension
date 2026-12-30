@@ -40,5 +40,6 @@
   "backupHint": { "message": "단어장과 설정을 JSON으로 백업/복원합니다(API 키는 제외되며 기존 키를 덮어쓰지 않습니다)." },
   "exportBackupBtn": { "message": "JSON 내보내기" },
   "importBackupBtn": { "message": "JSON 가져오기" },
-  "sponsorHeading": { "message": "CueTap 개발 후원하기" }
+  "sponsorHeading": { "message": "CueTap 개발 후원하기" },
+  "autoSyncBtn": { "message": "자동 싱크" }
 }

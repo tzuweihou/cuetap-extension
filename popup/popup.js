@@ -262,6 +262,58 @@ async function init() {
   elVocabStatsBtn?.addEventListener('click', () => openSidePanel('review'));
   document.getElementById('btn-support-dev')?.addEventListener('click', () => openSidePanel('settings'));
 
+  const elAutoSyncBtn = document.getElementById('btn-auto-sync');
+  const elAutoSyncLabel = document.getElementById('auto-sync-label');
+  const elSyncFeedback = document.getElementById('sync-feedback');
+
+  const showSyncFeedback = (text, variant = '') => {
+    if (!elSyncFeedback) return;
+    if (!text) {
+      elSyncFeedback.className = 'sync-feedback hidden';
+      elSyncFeedback.textContent = '';
+      return;
+    }
+    elSyncFeedback.textContent = text;
+    elSyncFeedback.className = `sync-feedback${variant ? ' ' + variant : ''}`;
+  };
+
+  chrome.runtime.onMessage.addListener((msg) => {
+    if (!msg || msg.type !== 'AUTO_SYNC_STATUS') return;
+    if (msg.state === 'capturing') {
+      if (elAutoSyncBtn) elAutoSyncBtn.disabled = true;
+      if (elAutoSyncLabel) elAutoSyncLabel.textContent = `收音中(${msg.durationSec || 10}s)`;
+      showSyncFeedback('正在靜默聆聽影片對話，請保持影片正常播放…');
+    } else if (msg.state === 'analyzing') {
+      if (elAutoSyncLabel) elAutoSyncLabel.textContent = '比對中…';
+      showSyncFeedback('正在比對語音與字幕時間軸…');
+    }
+  });
+
+  elAutoSyncBtn?.addEventListener('click', async () => {
+    elAutoSyncBtn.disabled = true;
+    if (elAutoSyncLabel) elAutoSyncLabel.textContent = '收音中…';
+    showSyncFeedback('正在靜默收音 10 秒，請保持影片播放勿關閉視窗…');
+    try {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      const resp = await chrome.runtime.sendMessage({
+        type: 'RUN_AUTO_SYNC',
+        tabId: tab?.id
+      });
+      if (resp?.ok) {
+        const sign = resp.offsetSec >= 0 ? '+' : '';
+        const modeTag = resp.method === 'ai-stt' ? 'AI 語音' : '本機波形';
+        showSyncFeedback(`已自動矯正 ${sign}${resp.offsetSec.toFixed(1)}s（${modeTag}）✓`, 'ok');
+      } else {
+        showSyncFeedback(resp?.error || '自動對軸失敗，請改用側欄「對齊此句」', 'err');
+      }
+    } catch (err) {
+      showSyncFeedback(`自動對軸失敗：${err?.message || String(err)}`, 'err');
+    } finally {
+      elAutoSyncBtn.disabled = false;
+      if (elAutoSyncLabel) elAutoSyncLabel.textContent = t('autoSyncBtn', '自動對軸');
+    }
+  });
+
   const elResetBtn = document.getElementById('btn-reset-defaults');
   let resetConfirmTimer = null;
   let resetArmed = false;

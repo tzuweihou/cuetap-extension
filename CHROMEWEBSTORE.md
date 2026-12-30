@@ -79,6 +79,8 @@ AI 語境翻譯與整句文法解析 — 開箱即享免費雙語翻譯與基礎
 | `tabs` | permissions | Reads the active tab's title and URL when a user saves a vocabulary flashcard (so flashcards link back to the source video) and identifies the active tab to sync the live bilingual transcript and seek controls in the side panel. |
 | `sidePanel` | permissions | Provides the CueTap Learning Hub side panel where users view synchronized bilingual transcripts, review spaced-repetition flashcards, export Anki CSV decks, and configure optional AI providers. |
 | `contextMenus` | permissions | Adds right-click menu actions allowing users to look up highlighted text on any webpage and open the CueTap Learning Hub side panel directly. |
+| `tabCapture` | permissions | Only invoked when the user explicitly clicks "Auto-Sync Subtitles" to briefly capture 9–12 seconds of active tab audio (while keeping playback audible) so CueTap can automatically align out-of-sync subtitles to spoken dialogue. Never records in the background. |
+| `offscreen` | permissions | Hosts a temporary Manifest V3 offscreen document during user-initiated Auto-Sync to extract a 300–3400Hz speech-activity envelope and compress the short clip for optional user-configured AI speech alignment, then closes immediately afterward. |
 | `http://*/*`, `https://*/*` | host_permissions | Required so CueTap can detect HTML5 video players and subtitle tracks across YouTube and general subtitle-enabled video websites (including embedded cross-origin video player frames), fetch subtitle files referenced by video players, and send subtitle/word lookup requests to translation, dictionary, or user-configured AI endpoints. |
 
 ---
@@ -129,6 +131,7 @@ AI 語境翻譯與整句文法解析 — 開箱即享免費雙語翻譯與基礎
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
+| 1.5.0 | 2026-12-30 | 全新「三合一字幕自動矯正」引擎：1. AI 語音文字比對自動對軸（支援免費 Groq Whisper `whisper-large-v3-turbo` / Gemini 音訊 / OpenAI Whisper，±0.1s 精準度）2. 免費離線本機 VAD 人聲波形互相關自動對軸（300–3400Hz 語音頻帶濾波＋MV3 Offscreen 靜默收音不靜音）3. 側欄即時逐字稿每句一鍵「對齊」＋雙點自動計算 FPS 漂移斜率校正（並同步套用於 SRT/VTT 匯出） | Draft |
 | 1.4.0 | 2026-12-30 | 旗艦功能大升級：三段遮罩練習（遮譯文／遮原文／雙語全遮）、場景截圖單字卡、主副字幕上下對調與兩行字距微調、JSON 一鍵備份還原（不含 API Key）、SRS 熟練度分色底線與徽章、5 國語系 i18n（繁中／英／日／韓／簡中）、日文漢字假名標註與滑鼠懸停極簡釋義；並強化 Netflix / Disney+ / Max / Prime Video TTML 與分段字幕相容性，以及修復 press4tv.st 等客製播放器原生字幕隱藏 | Draft |
 | 1.3.6 | 2026-12-29 | 全面精修 CueTap 圖示為款式 B（無縫湛藍漸層氣泡＋金綠分節彩條），並針對瀏覽器工具列 16/32px 精調 88% 視覺比例與鄰近擴充圖示完美齊平 | Draft |
 | 1.3.5 | 2026-12-29 | 新增「滑鼠移到字幕上自動暫停（移開自動續播，Popup 可自由開關）」與「句子文法解析原句旁整句發音喇叭按鈕」 | Draft |

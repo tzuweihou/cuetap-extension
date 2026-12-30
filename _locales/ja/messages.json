@@ -40,5 +40,6 @@
   "backupHint": { "message": "単語帳と設定をJSONで書き出し・復元できます（APIキーは含まれず、既存キーも上書きしません）。" },
   "exportBackupBtn": { "message": "JSON書き出し" },
   "importBackupBtn": { "message": "JSON復元" },
-  "sponsorHeading": { "message": "CueTapの開発を応援する" }
+  "sponsorHeading": { "message": "CueTapの開発を応援する" },
+  "autoSyncBtn": { "message": "自動同期" }
 }

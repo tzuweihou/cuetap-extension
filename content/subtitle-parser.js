@@ -370,9 +370,10 @@
     return detectFormat(content, url) !== 'unknown';
   }
 
-  function findActiveCueIndex(cues, timeSec, offsetSec = 0) {
+  function findActiveCueIndex(cues, timeSec, offsetSec = 0, syncRate = 1) {
     if (!cues || !cues.length) return -1;
-    const t = timeSec + offsetSec;
+    const rate = Number.isFinite(syncRate) && syncRate > 0 ? syncRate : 1;
+    const t = timeSec * rate + offsetSec;
     // Binary search for last cue with start <= t
     let lo = 0;
     let hi = cues.length - 1;
@@ -413,18 +414,21 @@
     return formatSrtTime(sec).replace(',', '.');
   }
 
-  function exportSubtitles(cues, translationsMap, format = 'srt') {
+  function exportSubtitles(cues, translationsMap, format = 'srt', syncOptions = null) {
     const getTrans = (text) =>
       translationsMap && typeof translationsMap.get === 'function'
         ? translationsMap.get(text) || ''
         : (translationsMap && translationsMap[text]) || '';
+    const offset = Number(syncOptions?.offsetSec) || 0;
+    const rate = Number(syncOptions?.syncRate) > 0 ? Number(syncOptions.syncRate) : 1;
+    const mapTime = (cueSec) => Math.max(0, (cueSec - offset) / rate);
 
     if (format === 'vtt') {
       const lines = ['WEBVTT', ''];
       cues.forEach((cue, idx) => {
         const trans = getTrans(cue.text);
         lines.push(String(idx + 1));
-        lines.push(`${formatVttTime(cue.start)} --> ${formatVttTime(cue.end)}`);
+        lines.push(`${formatVttTime(mapTime(cue.start))} --> ${formatVttTime(mapTime(cue.end))}`);
         lines.push(cue.text);
         if (trans) lines.push(trans);
         lines.push('');
@@ -437,8 +441,8 @@
         .map((cue) => {
           const trans = getTrans(cue.text);
           return trans
-            ? `[${formatVttTime(cue.start).slice(0, 8)}] ${cue.text}\n${trans}`
-            : `[${formatVttTime(cue.start).slice(0, 8)}] ${cue.text}`;
+            ? `[${formatVttTime(mapTime(cue.start)).slice(0, 8)}] ${cue.text}\n${trans}`
+            : `[${formatVttTime(mapTime(cue.start)).slice(0, 8)}] ${cue.text}`;
         })
         .join('\n\n');
     }
@@ -448,7 +452,7 @@
       .map((cue, idx) => {
         const trans = getTrans(cue.text);
         const body = trans ? `${cue.text}\n${trans}` : cue.text;
-        return `${idx + 1}\n${formatSrtTime(cue.start)} --> ${formatSrtTime(cue.end)}\n${body}`;
+        return `${idx + 1}\n${formatSrtTime(mapTime(cue.start))} --> ${formatSrtTime(mapTime(cue.end))}\n${body}`;
       })
       .join('\n\n');
   }

@@ -115,6 +115,13 @@ function createSvgIcon(name, size = 14) {
   } else if (name === 'book') {
     add('path', { d: 'M4 19.5A2.5 2.5 0 0 1 6.5 17H20' });
     add('path', { d: 'M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z' });
+  } else if (name === 'target') {
+    add('circle', { cx: '12', cy: '12', r: '8' });
+    add('circle', { cx: '12', cy: '12', r: '3' });
+    add('line', { x1: '12', y1: '2', x2: '12', y2: '5' });
+    add('line', { x1: '12', y1: '19', x2: '12', y2: '22' });
+    add('line', { x1: '2', y1: '12', x2: '5', y2: '12' });
+    add('line', { x1: '19', y1: '12', x2: '22', y2: '12' });
   }
 
   return svg;
@@ -219,7 +226,66 @@ document.querySelectorAll('.tab').forEach((tabBtn) => {
 
 elDuePill.addEventListener('click', () => switchTab('review'));
 
-// --- Panel 1: Live Transcript (Smart Auto-Follow Scroll) ---
+// --- Panel 1: Live Transcript (Smart Auto-Follow Scroll + 3-in-1 Sync Bar) ---
+
+const elSyncStateBadge = document.getElementById('sync-state-badge');
+const elSyncResetBtn = document.getElementById('btn-sync-reset');
+const elSpAutoSyncBtn = document.getElementById('btn-sp-auto-sync');
+const elSpAutoSyncLabel = document.getElementById('sp-auto-sync-label');
+const elSyncStatusLine = document.getElementById('sync-status-line');
+
+function updateSyncBadge(offsetSec = 0, syncRate = 1) {
+  if (!elSyncStateBadge) return;
+  const off = Number(offsetSec) || 0;
+  const rate = Number(syncRate) || 1;
+  const sign = off >= 0 ? '+' : '';
+  const hasDrift = Math.abs(rate - 1) >= 0.002;
+  const isModified = Math.abs(off) >= 0.05 || hasDrift;
+  elSyncStateBadge.textContent = hasDrift
+    ? `偏移 ${sign}${off.toFixed(1)}s · ${rate.toFixed(3)}x`
+    : `偏移 ${sign}${off.toFixed(1)}s`;
+  elSyncStateBadge.classList.toggle('synced', isModified);
+  if (elSyncResetBtn) elSyncResetBtn.classList.toggle('hidden', !isModified);
+}
+
+function setSyncStatusLine(text, variant = '') {
+  if (!elSyncStatusLine) return;
+  if (!text) {
+    elSyncStatusLine.className = 'sync-status-line hidden';
+    elSyncStatusLine.textContent = '';
+    return;
+  }
+  elSyncStatusLine.textContent = text;
+  elSyncStatusLine.className = `sync-status-line${variant ? ' ' + variant : ''}`;
+}
+
+elSyncResetBtn?.addEventListener('click', async () => {
+  await chrome.runtime.sendMessage({ type: 'CONTROL_ACTIVE_VIDEO', command: 'RESET_SYNC' });
+  updateSyncBadge(0, 1);
+  setSyncStatusLine('時間軸與漂移校正已重設 ✓', 'ok');
+});
+
+elSpAutoSyncBtn?.addEventListener('click', async () => {
+  elSpAutoSyncBtn.disabled = true;
+  if (elSpAutoSyncLabel) elSpAutoSyncLabel.textContent = '收音中…';
+  setSyncStatusLine('正在靜默聆聽 10 秒影片對話，請保持影片正常播放…');
+  try {
+    const resp = await chrome.runtime.sendMessage({ type: 'RUN_AUTO_SYNC' });
+    if (resp?.ok) {
+      updateSyncBadge(resp.offsetSec, resp.syncRate);
+      const sign = resp.offsetSec >= 0 ? '+' : '';
+      const tag = resp.method === 'ai-stt' ? 'AI 語音比對' : '本機波形對齊';
+      setSyncStatusLine(`已自動矯正 ${sign}${resp.offsetSec.toFixed(1)}s（${tag}）✓`, 'ok');
+    } else {
+      setSyncStatusLine(resp?.error || '自動對軸失敗，請點擊下方台詞旁的「對齊」手動快校', 'err');
+    }
+  } catch (err) {
+    setSyncStatusLine(`自動對軸失敗：${err?.message || String(err)}`, 'err');
+  } finally {
+    elSpAutoSyncBtn.disabled = false;
+    if (elSpAutoSyncLabel) elSpAutoSyncLabel.textContent = t('autoSyncBtn', '自動對軸');
+  }
+});
 
 function setBackToLiveVisible(visible) {
   if (!elBackToLive) return;
@@ -265,7 +331,28 @@ elBackToLive.addEventListener('click', () => {
   scrollToActiveCue('smooth');
 });
 
-elTranscriptList.addEventListener('click', (e) => {
+elTranscriptList.addEventListener('click', async (e) => {
+  const alignBtn = e.target?.closest ? e.target.closest('.cue-align-btn') : null;
+  if (alignBtn && transcript?.cues) {
+    e.stopPropagation();
+    const idx = Number(alignBtn.dataset.alignIdx);
+    const resp = await chrome.runtime.sendMessage({
+      type: 'CONTROL_ACTIVE_VIDEO',
+      command: 'ALIGN_TO_CUE',
+      value: idx
+    });
+    if (resp?.ok) {
+      updateSyncBadge(resp.offsetSec, resp.syncRate);
+      if (resp.mode === 'drift') {
+        setSyncStatusLine(`已啟用雙點漂移校正：速率 ${resp.syncRate.toFixed(3)}x ✓`, 'ok');
+      } else {
+        const sign = (resp.offsetSec || 0) >= 0 ? '+' : '';
+        setSyncStatusLine(`已將時間軸對齊此句（${sign}${(resp.offsetSec || 0).toFixed(1)}s）· 1 分鐘後若又偏移再點一次可自動校正漂移`, 'ok');
+      }
+    }
+    return;
+  }
+
   const btn = e.target?.closest ? e.target.closest('.cue-item') : null;
   if (!btn || !transcript?.cues) return;
   const idx = Number(btn.dataset.idx);
@@ -297,11 +384,15 @@ function renderTranscript() {
         steps: [
           '開啟任一部含有 CC 或外掛字幕的影片並開始播放',
           '點選影片字幕中任何單字，即可自動暫停並查詢語境詞義',
-          '若網站無內建字幕，可從影片上方工具列「更多」匯入 .srt / .vtt'
+          '若字幕與聲音對不上，按上方「自動對軸」或點任意台詞旁的「對齊」'
         ]
       })
     );
     return;
+  }
+
+  if (typeof transcript.offsetSec === 'number' || typeof transcript.syncRate === 'number') {
+    updateSyncBadge(transcript.offsetSec || 0, transcript.syncRate || 1);
   }
 
   const nextKey = `${transcript.videoUrl || ''}|${transcript.trackLabel || ''}|${transcript.cues.length}|${query}`;
@@ -341,10 +432,21 @@ function renderTranscript() {
     }
     matchCount++;
 
-    const btn = createEl('button', idx === activeCueIndex ? 'cue-item active' : 'cue-item');
-    btn.type = 'button';
+    const btn = createEl('div', idx === activeCueIndex ? 'cue-item active' : 'cue-item');
+    btn.setAttribute('role', 'button');
+    btn.tabIndex = 0;
     btn.dataset.idx = String(idx);
-    btn.appendChild(createEl('div', 'cue-time', formatTime(cue.start)));
+
+    const head = createEl('div', 'cue-head');
+    head.appendChild(createEl('div', 'cue-time', formatTime(cue.start)));
+    const alignBtn = createEl('button', 'cue-align-btn');
+    alignBtn.type = 'button';
+    alignBtn.dataset.alignIdx = String(idx);
+    alignBtn.title = '影片剛講到這句！立即對齊時間軸（相隔 1 分鐘以上點兩次可校正越看越歪）';
+    alignBtn.append(createSvgIcon('target', 11), document.createTextNode('對齊'));
+    head.appendChild(alignBtn);
+    btn.appendChild(head);
+
     btn.appendChild(createEl('div', 'cue-orig', cue.text));
     let transEl = null;
     if (cue.translation) {
@@ -972,6 +1074,20 @@ chrome.runtime.onMessage.addListener((msg) => {
     renderTranscript();
   } else if (msg.type === 'ACTIVE_CUE_PUSH') {
     highlightActiveCueInTranscript(msg.activeIndex);
+  } else if (msg.type === 'SYNC_STATE_UPDATED') {
+    updateSyncBadge(msg.offsetSec, msg.syncRate);
+  } else if (msg.type === 'AUTO_SYNC_STATUS') {
+    if (msg.state === 'capturing') {
+      if (elSpAutoSyncBtn) elSpAutoSyncBtn.disabled = true;
+      if (elSpAutoSyncLabel) elSpAutoSyncLabel.textContent = `收音中(${msg.durationSec || 10}s)`;
+      setSyncStatusLine('正在靜默聆聽影片對話，請保持影片正常播放…');
+    } else if (msg.state === 'analyzing') {
+      if (elSpAutoSyncLabel) elSpAutoSyncLabel.textContent = '比對中…';
+      setSyncStatusLine('正在比對語音與字幕時間軸…');
+    } else if (msg.state === 'idle') {
+      if (elSpAutoSyncBtn) elSpAutoSyncBtn.disabled = false;
+      if (elSpAutoSyncLabel) elSpAutoSyncLabel.textContent = t('autoSyncBtn', '自動對軸');
+    }
   } else if (msg.type === 'VOCAB_UPDATED') {
     loadVocab();
   } else if (msg.type === 'SWITCH_SIDEPANEL_TAB' && msg.tab) {

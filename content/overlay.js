@@ -99,8 +99,19 @@
   const tracksMap = new Map();
   let activeTrackId = null;
   let offsetSec = 0;
+  let syncRate = 1;
+  let syncAnchors = [];
+  let autoSyncRunning = false;
   let domFallbackText = '';
   let lastCueIndex = -1;
+
+  function videoToCueTime(vTime) {
+    return vTime * syncRate + offsetSec;
+  }
+
+  function cueToVideoTime(cTime) {
+    return Math.max(0, (cTime - offsetSec) / (syncRate || 1));
+  }
   let lastAutoPausedCueIdx = -1;
   let slowReplayTargetEnd = null;
   let normalPlaybackRateBeforeSlow = 1;
@@ -981,13 +992,13 @@
     if (!cues.length) return;
 
     const currentTime = activeVideo.currentTime;
-    const idx = Parser.findActiveCueIndex(cues, currentTime, offsetSec);
+    const idx = Parser.findActiveCueIndex(cues, currentTime, offsetSec, syncRate);
 
     // Watch Mode: Repeat current cue
     if (settings.watchMode === 'repeat' && lastCueIndex >= 0 && cues[lastCueIndex]) {
       const prevCue = cues[lastCueIndex];
-      if (currentTime + offsetSec >= prevCue.end - 0.08 && !activeVideo.paused) {
-        activeVideo.currentTime = Math.max(0, prevCue.start - offsetSec + 0.02);
+      if (videoToCueTime(currentTime) >= prevCue.end - 0.08 && !activeVideo.paused) {
+        activeVideo.currentTime = Math.max(0, cueToVideoTime(prevCue.start) + 0.02);
         return;
       }
     }
@@ -1000,7 +1011,7 @@
       cues[lastCueIndex]
     ) {
       const prevCue = cues[lastCueIndex];
-      if (currentTime + offsetSec >= prevCue.end - 0.06 && !activeVideo.paused) {
+      if (videoToCueTime(currentTime) >= prevCue.end - 0.06 && !activeVideo.paused) {
         lastAutoPausedCueIdx = lastCueIndex;
         activeVideo.pause();
         return;
@@ -1722,12 +1733,10 @@
     offsetMinus.addEventListener('click', () => adjustOffset(-0.5));
 
     const offsetBadge = createEl('span', 'lg-offset-badge', '0.0s');
-    offsetBadge.title = '點擊重設時間軸偏移';
+    offsetBadge.title = '點擊重設時間軸與漂移校正';
     offsetBadge.style.cursor = 'pointer';
     offsetBadge.addEventListener('click', () => {
-      offsetSec = 0;
-      offsetBadge.textContent = '0.0s';
-      onVideoTimeUpdate();
+      resetSyncState();
       showHudToast('時間軸已重設 0.0s');
     });
 
@@ -1738,6 +1747,19 @@
 
     offsetControls.append(offsetMinus, offsetBadge, offsetPlus);
     offsetRow.appendChild(offsetControls);
+
+    const autoSyncRow = createEl('div', 'lg-menu-row');
+    autoSyncRow.appendChild(createEl('span', 'lg-menu-label', '自動矯正'));
+    const autoSyncActions = createEl('div', 'lg-menu-actions');
+
+    const autoSyncBtn = createEl('button', 'lg-btn icon-pill');
+    autoSyncBtn.type = 'button';
+    autoSyncBtn.title = '聽取目前影片聲音 10 秒並自動對齊字幕時間軸';
+    autoSyncBtn.append(createSvgIcon('waveform', 12), document.createTextNode('聽聲自動對軸'));
+    autoSyncBtn.addEventListener('click', () => triggerAutoSyncFromOverlay());
+
+    autoSyncActions.append(autoSyncBtn);
+    autoSyncRow.appendChild(autoSyncActions);
 
     const fileRow = createEl('div', 'lg-menu-row');
     fileRow.appendChild(createEl('span', 'lg-menu-label', '字幕檔案'));
@@ -1789,7 +1811,7 @@
     fileActions.append(uploadBtn, uploadInput, exportSrtBtn, exportVttBtn);
     fileRow.appendChild(fileActions);
 
-    moreMenu.append(trackRow, offsetRow, fileRow);
+    moreMenu.append(trackRow, offsetRow, autoSyncRow, fileRow);
     container.appendChild(moreMenu);
 
     // Sleek compact 6-control hover toolbar
@@ -2207,6 +2229,7 @@
       trackSelect,
       modeBtn,
       offsetBadge,
+      autoSyncBtn,
       transToggleBtn,
       webFsBtn,
       subBox,
@@ -2251,6 +2274,14 @@
       sparkles: [
         ['path', { d: 'M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z' }],
         ['path', { d: 'M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z' }]
+      ],
+      waveform: [
+        ['path', { d: 'M2 12h2' }],
+        ['path', { d: 'M6 8v8' }],
+        ['path', { d: 'M10 4v16' }],
+        ['path', { d: 'M14 7v10' }],
+        ['path', { d: 'M18 9v6' }],
+        ['path', { d: 'M22 12h-2' }]
       ],
       settings: [
         ['circle', { cx: '12', cy: '12', r: '3' }],
@@ -2542,14 +2573,275 @@
     showHudToast(next ? '全視窗模式（按 Esc 縮回）' : '已縮回原視窗');
   }
 
-  function adjustOffset(delta) {
-    offsetSec = Math.round((offsetSec + delta) * 10) / 10;
-    const formatted = `${offsetSec >= 0 ? '+' : ''}${offsetSec.toFixed(1)}s`;
-    if (ui?.offsetBadge) {
-      ui.offsetBadge.textContent = formatted;
+  function formatSyncBadgeText() {
+    const off = `${offsetSec >= 0 ? '+' : ''}${offsetSec.toFixed(1)}s`;
+    if (Math.abs(syncRate - 1) >= 0.002) {
+      return `${off} · ${syncRate.toFixed(3)}x`;
     }
+    return off;
+  }
+
+  function updateSyncBadgeUI() {
+    if (ui?.offsetBadge) {
+      ui.offsetBadge.textContent = formatSyncBadgeText();
+    }
+  }
+
+  function reportSyncState(method = '') {
+    sendRuntimeMessage({
+      type: 'SYNC_STATE_REPORT',
+      offsetSec,
+      syncRate,
+      anchorCount: syncAnchors.length,
+      method
+    });
+  }
+
+  function resetSyncState() {
+    offsetSec = 0;
+    syncRate = 1;
+    syncAnchors = [];
+    updateSyncBadgeUI();
     onVideoTimeUpdate();
-    showHudToast(`時間軸偏移 ${formatted}`);
+    reportSyncState('reset');
+  }
+
+  function adjustOffset(delta) {
+    offsetSec = Math.round((offsetSec + delta) * 100) / 100;
+    updateSyncBadgeUI();
+    onVideoTimeUpdate();
+    reportSyncState('manual');
+    showHudToast(`時間軸偏移 ${formatSyncBadgeText()}`);
+  }
+
+  function applyCueAlignmentAnchor(cueIndex) {
+    const cues = getActiveCues();
+    if (!activeVideo || !cues[cueIndex]) return null;
+    const videoTime = activeVideo.currentTime;
+    const cueTime = cues[cueIndex].start;
+
+    // Maintain up to 2 anchors: if >= 60s apart and rate in [0.92, 1.08], solve linear FPS drift
+    let mode = 'offset';
+    let fpsHint = '';
+    if (syncAnchors.length >= 1) {
+      const first = syncAnchors[0];
+      const dv = videoTime - first.videoTime;
+      const dc = cueTime - first.cueTime;
+      const rawRate = Math.abs(dv) >= 60 ? dc / dv : NaN;
+      if (Number.isFinite(rawRate) && rawRate >= 0.92 && rawRate <= 1.08) {
+        if (Math.abs(rawRate - 1) >= 0.0015) {
+          syncRate = Math.round(rawRate * 10000) / 10000;
+          offsetSec = Math.round((cueTime - videoTime * syncRate) * 100) / 100;
+          syncAnchors = [first, { videoTime, cueTime }];
+          mode = 'drift';
+          if (Math.abs(syncRate - 1.0427) < 0.008) fpsHint = ' (23.976→25fps)';
+          else if (Math.abs(syncRate - 0.959) < 0.008) fpsHint = ' (25→23.976fps)';
+        } else {
+          syncRate = 1;
+          offsetSec = Math.round((cueTime - videoTime) * 100) / 100;
+          syncAnchors = [{ videoTime, cueTime }];
+        }
+      } else {
+        syncRate = 1;
+        offsetSec = Math.round((cueTime - videoTime) * 100) / 100;
+        syncAnchors = [{ videoTime, cueTime }];
+      }
+    } else {
+      syncRate = 1;
+      offsetSec = Math.round((cueTime - videoTime) * 100) / 100;
+      syncAnchors = [{ videoTime, cueTime }];
+    }
+
+    updateSyncBadgeUI();
+    onVideoTimeUpdate();
+    reportSyncState(mode === 'drift' ? 'drift' : 'align-cue');
+    showHudToast(
+      mode === 'drift'
+        ? `已校正漂移 ${syncRate.toFixed(3)}x${fpsHint} ✓`
+        : `已對齊此句（偏移 ${formatSyncBadgeText()}）✓`
+    );
+    return { offsetSec, syncRate, mode, anchorCount: syncAnchors.length };
+  }
+
+  function applySyncStateFromBackend(payload) {
+    if (!payload) return;
+    if (typeof payload.offsetSec === 'number' && Number.isFinite(payload.offsetSec)) {
+      offsetSec = Math.round(payload.offsetSec * 100) / 100;
+    }
+    if (typeof payload.syncRate === 'number' && payload.syncRate >= 0.9 && payload.syncRate <= 1.1) {
+      syncRate = Math.round(payload.syncRate * 10000) / 10000;
+    }
+    if (payload.anchor && typeof payload.anchor.videoTime === 'number' && typeof payload.anchor.cueTime === 'number') {
+      if (syncAnchors.length === 1 && Math.abs(payload.anchor.videoTime - syncAnchors[0].videoTime) >= 60) {
+        const dv = payload.anchor.videoTime - syncAnchors[0].videoTime;
+        const dc = payload.anchor.cueTime - syncAnchors[0].cueTime;
+        const rawRate = dc / dv;
+        if (rawRate >= 0.92 && rawRate <= 1.08 && Math.abs(rawRate - 1) >= 0.002) {
+          syncRate = Math.round(rawRate * 10000) / 10000;
+          offsetSec = Math.round((payload.anchor.cueTime - payload.anchor.videoTime * syncRate) * 100) / 100;
+          syncAnchors = [syncAnchors[0], payload.anchor];
+        } else {
+          syncAnchors = [payload.anchor];
+        }
+      } else {
+        syncAnchors = [payload.anchor];
+      }
+    }
+    updateSyncBadgeUI();
+    onVideoTimeUpdate();
+    reportSyncState(payload.method || 'auto');
+
+    const tag = payload.method === 'ai-stt' ? 'AI 語音' : payload.method === 'vad' ? '本機波形' : '自動';
+    showHudToast(`已自動矯正 ${formatSyncBadgeText()}（${tag}）✓`);
+  }
+
+  function setAutoSyncButtonState(state, durationSec) {
+    autoSyncRunning = state === 'capturing' || state === 'analyzing';
+    if (!ui?.autoSyncBtn) return;
+    clearEl(ui.autoSyncBtn);
+    ui.autoSyncBtn.disabled = autoSyncRunning;
+    ui.autoSyncBtn.classList.toggle('active', autoSyncRunning);
+    if (state === 'capturing') {
+      ui.autoSyncBtn.append(createSvgIcon('waveform', 12), document.createTextNode(`收音中 (${durationSec || 10}s)…`));
+    } else if (state === 'analyzing') {
+      ui.autoSyncBtn.append(createSvgIcon('waveform', 12), document.createTextNode('比對計算中…'));
+    } else {
+      ui.autoSyncBtn.append(createSvgIcon('waveform', 12), document.createTextNode('聽聲自動對軸'));
+    }
+  }
+
+  async function triggerAutoSyncFromOverlay() {
+    if (autoSyncRunning) return;
+    setAutoSyncButtonState('capturing', 10);
+    showHudToast('正在靜默收音 10 秒以自動對齊字幕…');
+    const resp = await sendRuntimeMessage({ type: 'RUN_AUTO_SYNC' });
+    setAutoSyncButtonState('idle');
+    if (!resp?.ok) {
+      showHudToast(resp?.error || '自動對軸失敗');
+    }
+  }
+
+  async function captureVideoAudioFallback({ durationMs = 9500, frameMs = 100, recordAudio = true }) {
+    if (!activeVideo) return { ok: false, error: '找不到作用中影片' };
+    const captureFn = activeVideo.captureStream || activeVideo.mozCaptureStream;
+    if (typeof captureFn !== 'function') {
+      return { ok: false, error: '此播放器不支援直接擷取音軌' };
+    }
+    let fullStream = null;
+    let audioOnly = null;
+    let audioCtx = null;
+    let sampleTimer = null;
+    try {
+      fullStream = captureFn.call(activeVideo);
+      const audioTracks = fullStream ? fullStream.getAudioTracks() : [];
+      if (!audioTracks.length) {
+        return { ok: false, error: '此影片來源受跨網域限制，無法直接讀取音軌' };
+      }
+      audioOnly = new MediaStream(audioTracks);
+      audioCtx = new AudioContext();
+      const source = audioCtx.createMediaStreamSource(audioOnly);
+      const highpass = audioCtx.createBiquadFilter();
+      highpass.type = 'highpass';
+      highpass.frequency.value = 260;
+      const bandpass = audioCtx.createBiquadFilter();
+      bandpass.type = 'bandpass';
+      bandpass.frequency.value = 1200;
+      bandpass.Q.value = 0.65;
+      const analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 1024;
+      source.connect(highpass);
+      highpass.connect(bandpass);
+      bandpass.connect(analyser);
+
+      const rmsSamples = [];
+      const buf = new Float32Array(analyser.fftSize);
+      const sample = () => {
+        analyser.getFloatTimeDomainData(buf);
+        let sq = 0;
+        for (let i = 0; i < buf.length; i++) sq += buf[i] * buf[i];
+        rmsSamples.push(Math.sqrt(sq / buf.length));
+      };
+
+      const chunks = [];
+      let recorder = null;
+      let recorderDone = Promise.resolve(null);
+      let mimeType = '';
+      if (recordAudio && typeof MediaRecorder !== 'undefined') {
+        for (const m of ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus']) {
+          if (MediaRecorder.isTypeSupported(m)) {
+            mimeType = m;
+            break;
+          }
+        }
+        const opts = { audioBitsPerSecond: 32000 };
+        if (mimeType) opts.mimeType = mimeType;
+        recorder = new MediaRecorder(audioOnly, opts);
+        recorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+        };
+        recorderDone = new Promise((resolve) => {
+          recorder.onstop = () => resolve(new Blob(chunks, { type: mimeType || 'audio/webm' }));
+          recorder.onerror = () => resolve(null);
+        });
+        recorder.start(500);
+      }
+
+      const startedAt = Date.now();
+      sampleTimer = setInterval(sample, frameMs);
+      sample();
+      await new Promise((r) => setTimeout(r, Math.max(3000, Math.min(18000, Number(durationMs) || 9500))));
+      clearInterval(sampleTimer);
+
+      let audioBase64 = '';
+      if (recorder && recorder.state !== 'inactive') {
+        recorder.stop();
+        const blob = await recorderDone;
+        if (blob && blob.size > 0 && blob.size <= 3_500_000) {
+          const ab = await blob.arrayBuffer();
+          const bytes = new Uint8Array(ab);
+          let bin = '';
+          for (let i = 0; i < bytes.length; i += 0x8000) {
+            bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+          }
+          audioBase64 = btoa(bin);
+        }
+      }
+
+      // Check if stream was muted by CORS taint (all zeros)
+      const maxRms = rmsSamples.reduce((m, v) => (v > m ? v : m), 0);
+      if (maxRms < 1e-5) {
+        return { ok: false, error: '此影片音軌受跨網域保護（靜音），請從右上角圖示或側欄執行自動對軸' };
+      }
+
+      const sorted = [...rmsSamples].sort((a, b) => a - b);
+      const noise = sorted[Math.floor(sorted.length * 0.2)] || 0;
+      const peak = sorted[Math.floor(sorted.length * 0.95)] || 0;
+      const span = Math.max(0.004, peak - noise);
+      const raw = rmsSamples.map((r) => Math.max(0, Math.min(1, (r - noise * 1.15) / span)));
+      const vadEnvelope = raw.map((v, i) => {
+        const p = i > 0 ? raw[i - 1] : v;
+        const n = i + 1 < raw.length ? raw[i + 1] : v;
+        return Math.round(((p + v * 2 + n) / 4) * 1000) / 1000;
+      });
+
+      return {
+        ok: true,
+        vadEnvelope,
+        frameMs,
+        actualDurationMs: Date.now() - startedAt,
+        audioBase64,
+        mimeType: mimeType || 'audio/webm'
+      };
+    } catch (err) {
+      return { ok: false, error: err?.message || '無法直接讀取影片音軌' };
+    } finally {
+      clearInterval(sampleTimer);
+      try {
+        if (audioCtx) await audioCtx.close();
+      } catch {
+        // Ignore
+      }
+    }
   }
 
   function hexToRgb(hex) {
@@ -3085,7 +3377,7 @@
   function downloadBilingualSubtitle(format = 'srt') {
     const cues = getActiveCues();
     if (!cues.length) return;
-    const content = Parser.exportSubtitles(cues, translationMap, format);
+    const content = Parser.exportSubtitles(cues, translationMap, format, { offsetSec, syncRate });
     const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -3182,12 +3474,12 @@
         normalPlaybackRateBeforeSlow = activeVideo.playbackRate || 1;
       }
       activeVideo.playbackRate = settings.slowPlaybackRate || 0.72;
-      slowReplayTargetEnd = Math.max(0, cue.end - offsetSec);
+      slowReplayTargetEnd = cueToVideoTime(cue.end);
     } else {
       slowReplayTargetEnd = null;
       activeVideo.playbackRate = normalPlaybackRateBeforeSlow || 1;
     }
-    activeVideo.currentTime = Math.max(0, cue.start - offsetSec + 0.02);
+    activeVideo.currentTime = Math.max(0, cueToVideoTime(cue.start) + 0.02);
     if (activeVideo.paused) {
       activeVideo.play().catch(() => {});
     }
@@ -3215,7 +3507,9 @@
           source: track.source,
           trackLabel: track.displayLabel || formatFriendlyTrackLabel(track, 0),
           cues: payloadCues,
-          activeIndex: lastCueIndex
+          activeIndex: lastCueIndex,
+          offsetSec,
+          syncRate
         }
       });
     }, 900);
@@ -3379,6 +3673,16 @@
       return;
     }
 
+    if (message.type === 'AUTO_SYNC_STATUS') {
+      if (activeVideo) {
+        setAutoSyncButtonState(message.state || 'idle', message.durationSec);
+        if (message.state === 'analyzing') {
+          showHudToast('正在比對語音與字幕時間軸…');
+        }
+      }
+      return;
+    }
+
     if (message.type === 'GET_FRAME_STATUS') {
       if (activeVideo) {
         const currentTrack = getActiveTrack();
@@ -3392,8 +3696,37 @@
               : '尚未偵測到字幕',
           cueCount: getActiveCues().length,
           currentTime: formatClock(activeVideo.currentTime),
-          offsetSec
+          offsetSec,
+          syncRate
         });
+      }
+      return;
+    }
+
+    if (message.type === 'GET_SYNC_CONTEXT') {
+      if (activeVideo) {
+        const currentTrack = getActiveTrack();
+        const cues = getActiveCues();
+        sendResponse({
+          hasVideo: true,
+          paused: Boolean(activeVideo.paused),
+          currentTime: Number(activeVideo.currentTime) || 0,
+          playbackRate: Number(activeVideo.playbackRate) || 1,
+          offsetSec,
+          syncRate,
+          lang: currentTrack?.lang || 'auto',
+          cues: cues.map((c) => ({ start: c.start, end: c.end, text: c.text }))
+        });
+      }
+      return;
+    }
+
+    if (message.type === 'CAPTURE_VIDEO_AUDIO_FALLBACK') {
+      if (activeVideo) {
+        captureVideoAudioFallback(message)
+          .then((res) => sendResponse(res))
+          .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+        return true;
       }
       return;
     }
@@ -3401,15 +3734,29 @@
     if (message.type === 'VIDEO_COMMAND' && activeVideo) {
       const { command, value } = message;
       if (command === 'SEEK_TIME' && typeof value === 'number') {
-        activeVideo.currentTime = Math.max(0, value - offsetSec + 0.02);
+        activeVideo.currentTime = Math.max(0, cueToVideoTime(value) + 0.02);
         if (activeVideo.paused) activeVideo.play().catch(() => {});
+        sendResponse({ ok: true });
       } else if (command === 'DOWNLOAD_SUBS') {
         downloadBilingualSubtitle(value || 'srt');
+        sendResponse({ ok: true });
       } else if (command === 'ADJUST_OFFSET' && typeof value === 'number') {
         adjustOffset(value);
+        sendResponse({ ok: true, offsetSec, syncRate });
+      } else if (command === 'SET_SYNC_STATE' && value && typeof value === 'object') {
+        applySyncStateFromBackend(value);
+        sendResponse({ ok: true, offsetSec, syncRate });
+      } else if (command === 'ALIGN_TO_CUE' && typeof value === 'number') {
+        const res = applyCueAlignmentAnchor(value);
+        sendResponse({ ok: Boolean(res), ...(res || {}) });
+      } else if (command === 'RESET_SYNC') {
+        resetSyncState();
+        showHudToast('時間軸已重設 0.0s');
+        sendResponse({ ok: true, offsetSec: 0, syncRate: 1 });
       } else if (command === 'LOOKUP_GRAMMAR') {
         const text = getCurrentOriginalText();
         if (text) openGrammarPopover(text);
+        sendResponse({ ok: true });
       }
     }
   });

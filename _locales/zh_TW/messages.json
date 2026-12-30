@@ -40,5 +40,6 @@
   "backupHint": { "message": "一鍵匯出 JSON 檔案跨裝置移轉生字卡與外觀設定（絕不包含 API Key）；匯入時會智慧合併生字並保留現有金鑰。" },
   "exportBackupBtn": { "message": "匯出備份 JSON" },
   "importBackupBtn": { "message": "匯入還原 JSON" },
-  "sponsorHeading": { "message": "支持 CueTap 持續開發" }
+  "sponsorHeading": { "message": "支持 CueTap 持續開發" },
+  "autoSyncBtn": { "message": "自動對軸" }
 }

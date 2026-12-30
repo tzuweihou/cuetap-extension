@@ -1,10 +1,15 @@
 import { DEFAULT_SETTINGS, LEGACY_STORAGE_KEYS, STORAGE_KEYS } from '../shared/constants.js';
 import { createCard, getCardMastery, reviewCard, sanitizeThumbnail } from '../shared/srs.js';
+import { alignByTranscriptMatch, alignByVadCorrelation } from '../shared/sync-engine.js';
 
 const CACHE_KEY = 'cuetap_trans_cache_v1';
 const FURIGANA_CACHE_KEY = 'cuetap_furigana_cache_v1';
 const MAX_CACHE_ENTRIES = 600;
 const SECRET_SETTING_KEYS = new Set(['geminiApiKey', 'groqApiKey', 'openaiApiKey']);
+const OFFSCREEN_URL = 'offscreen/audio-sync.html';
+
+const activeVideoFrameByTab = new Map();
+const inFlightAutoSyncTabs = new Set();
 
 function buildWordLevels(vocab) {
   const map = {};
@@ -692,6 +697,407 @@ Return strict JSON: {"readings": {"漢字": "かんじ"}}`;
   return { map: readingsMap };
 }
 
+// --- Automatic Audio-to-Subtitle Sync (MV3 Offscreen + Groq Whisper / Gemini Audio / Local VAD) ---
+
+function base64ToUint8Array(b64) {
+  const binary = atob(b64);
+  const len = binary.length;
+  const out = new Uint8Array(len);
+  for (let i = 0; i < len; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+async function ensureOffscreenDocument() {
+  if (!chrome.offscreen) {
+    throw new Error('目前瀏覽器不支援 Offscreen 音訊收音');
+  }
+  const offscreenUrl = chrome.runtime.getURL(OFFSCREEN_URL);
+  if (typeof chrome.runtime.getContexts === 'function') {
+    const existing = await chrome.runtime.getContexts({
+      contextTypes: ['OFFSCREEN_DOCUMENT'],
+      documentUrls: [offscreenUrl]
+    });
+    if (existing.length > 0) return;
+  }
+  try {
+    await chrome.offscreen.createDocument({
+      url: OFFSCREEN_URL,
+      reasons: ['USER_MEDIA'],
+      justification: 'Capture a short 9–12s tab audio sample on user click to automatically synchronize subtitles.'
+    });
+  } catch (err) {
+    if (!/single offscreen document/i.test(err?.message || '')) throw err;
+  }
+}
+
+async function closeOffscreenDocument() {
+  try {
+    if (chrome.offscreen && typeof chrome.offscreen.closeDocument === 'function') {
+      await chrome.offscreen.closeDocument();
+    }
+  } catch {
+    // Ignore if already closed
+  }
+}
+
+async function getVideoFrameIdForTab(tabId) {
+  if (activeVideoFrameByTab.has(tabId)) {
+    return activeVideoFrameByTab.get(tabId);
+  }
+  try {
+    const key = `${STORAGE_KEYS.TRANSCRIPT_SESSION}_${tabId}`;
+    const res = await chrome.storage.session.get(key);
+    if (res[key] && typeof res[key].frameId === 'number') {
+      activeVideoFrameByTab.set(tabId, res[key].frameId);
+      return res[key].frameId;
+    }
+  } catch {
+    // Ignore
+  }
+  return null;
+}
+
+async function sendToVideoFrame(tabId, message) {
+  const frameId = await getVideoFrameIdForTab(tabId);
+  if (frameId != null) {
+    try {
+      const resp = await chrome.tabs.sendMessage(tabId, message, { frameId });
+      if (resp) return resp;
+    } catch {
+      // Fallback to broadcast if frame navigated
+    }
+  }
+  try {
+    return await chrome.tabs.sendMessage(tabId, message);
+  } catch {
+    return null;
+  }
+}
+
+function resolveSttProvider(settings) {
+  if (settings.aiProvider === 'groq' && settings.groqApiKey) return 'groq';
+  if (settings.aiProvider === 'gemini' && settings.geminiApiKey) return 'gemini';
+  if (settings.aiProvider === 'openai' && settings.openaiApiKey) return 'openai';
+  return 'vad';
+}
+
+function normalizeIsoLang(langHint) {
+  const code = String(langHint || '').trim().toLowerCase().split(/[-_]/)[0];
+  const valid = new Set(['en', 'ja', 'ko', 'zh', 'es', 'fr', 'de', 'it', 'pt', 'ru', 'th', 'vi']);
+  return valid.has(code) ? code : '';
+}
+
+async function transcribeWithGroqWhisper(audioBase64, mimeType, settings, langHint) {
+  const cleanMime = (mimeType || 'audio/webm').split(';')[0];
+  const ext = cleanMime.includes('ogg') ? 'ogg' : 'webm';
+  const bytes = base64ToUint8Array(audioBase64);
+  const form = new FormData();
+  form.append('file', new Blob([bytes], { type: cleanMime }), `clip.${ext}`);
+  form.append('model', 'whisper-large-v3-turbo');
+  form.append('response_format', 'verbose_json');
+  form.append('temperature', '0');
+  const iso = normalizeIsoLang(langHint);
+  if (iso) form.append('language', iso);
+
+  const resp = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${settings.groqApiKey}` },
+    body: form
+  });
+  if (!resp.ok) {
+    throw new Error(`Groq Whisper HTTP ${resp.status}`);
+  }
+  const data = await resp.json();
+  if (Array.isArray(data.segments) && data.segments.length) {
+    return data.segments.map((s) => ({
+      start: Number(s.start) || 0,
+      end: Number(s.end) || 0,
+      text: String(s.text || '').trim()
+    }));
+  }
+  if (data.text) {
+    return [{ start: 0, end: 8, text: String(data.text).trim() }];
+  }
+  return [];
+}
+
+async function transcribeWithOpenAiWhisper(audioBase64, mimeType, settings, langHint) {
+  const base = (settings.openaiBaseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '');
+  const cleanMime = (mimeType || 'audio/webm').split(';')[0];
+  const ext = cleanMime.includes('ogg') ? 'ogg' : 'webm';
+  const bytes = base64ToUint8Array(audioBase64);
+  const form = new FormData();
+  form.append('file', new Blob([bytes], { type: cleanMime }), `clip.${ext}`);
+  form.append('model', 'whisper-1');
+  form.append('response_format', 'verbose_json');
+  const iso = normalizeIsoLang(langHint);
+  if (iso) form.append('language', iso);
+
+  const resp = await fetch(`${base}/audio/transcriptions`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${settings.openaiApiKey}` },
+    body: form
+  });
+  if (!resp.ok) {
+    throw new Error(`OpenAI Whisper HTTP ${resp.status}`);
+  }
+  const data = await resp.json();
+  if (Array.isArray(data.segments) && data.segments.length) {
+    return data.segments.map((s) => ({
+      start: Number(s.start) || 0,
+      end: Number(s.end) || 0,
+      text: String(s.text || '').trim()
+    }));
+  }
+  if (data.text) {
+    return [{ start: 0, end: 8, text: String(data.text).trim() }];
+  }
+  return [];
+}
+
+async function transcribeWithGeminiAudio(audioBase64, mimeType, settings, langHint) {
+  const model = settings.geminiModel || 'gemini-3.5-flash-lite';
+  const cleanMime = (mimeType || 'audio/webm').split(';')[0];
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(settings.geminiApiKey)}`;
+  const langNote = langHint && langHint !== 'auto' ? `Expected spoken language: ${langHint}.` : '';
+  const prompt = `Transcribe the spoken dialogue in this short audio clip with accurate timestamps in seconds relative to clip start (0.0). ${langNote}
+Return strict JSON only:
+{"segments": [{"start": 0.0, "end": 2.4, "text": "spoken line"}]}
+Keep the original spoken language. Exclude sound effects or music.`;
+
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            { inline_data: { mime_type: cleanMime, data: audioBase64 } },
+            { text: prompt }
+          ]
+        }
+      ],
+      generationConfig: {
+        temperature: 0.1,
+        responseMimeType: 'application/json'
+      }
+    })
+  });
+  if (!resp.ok) {
+    throw new Error(`Gemini Audio HTTP ${resp.status}`);
+  }
+  const data = await resp.json();
+  const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+  const parsed = extractJsonObject(text);
+  if (Array.isArray(parsed?.segments)) {
+    return parsed.segments.map((s) => ({
+      start: Number(s.start) || 0,
+      end: Number(s.end) || 0,
+      text: String(s.text || '').trim()
+    }));
+  }
+  return [];
+}
+
+function broadcastAutoSyncStatus(tabId, statusObj) {
+  chrome.runtime
+    .sendMessage({ type: 'AUTO_SYNC_STATUS', tabId, ...statusObj })
+    .catch(() => {});
+  chrome.tabs
+    .sendMessage(tabId, { type: 'AUTO_SYNC_STATUS', ...statusObj })
+    .catch(() => {});
+}
+
+async function handleRunAutoSync(message, sender) {
+  let tabId = message?.tabId ?? sender?.tab?.id ?? null;
+  if (tabId == null) {
+    const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    tabId = activeTab?.id ?? null;
+  }
+  if (tabId == null) {
+    return { ok: false, error: '找不到作用中的影片分頁' };
+  }
+  if (inFlightAutoSyncTabs.has(tabId)) {
+    return { ok: false, error: '正在進行自動對軸中，請稍候幾秒…' };
+  }
+
+  inFlightAutoSyncTabs.add(tabId);
+  let usedOffscreen = false;
+
+  try {
+    const settings = await getSettings();
+    const beforeCtx = await sendToVideoFrame(tabId, { type: 'GET_SYNC_CONTEXT' });
+    if (!beforeCtx?.hasVideo) {
+      return { ok: false, error: '目前分頁尚未偵測到影片播放器' };
+    }
+    if (beforeCtx.paused) {
+      return { ok: false, error: '請先播放影片（不要暫停），再按自動對軸' };
+    }
+    if (!Array.isArray(beforeCtx.cues) || beforeCtx.cues.length < 2) {
+      return { ok: false, error: '目前沒有可用的字幕時間軸可校正（請先載入或開啟字幕）' };
+    }
+
+    const sttProvider = resolveSttProvider(settings);
+    const useAiStt = sttProvider !== 'vad';
+    const durationMs = useAiStt ? 9500 : 12000;
+
+    broadcastAutoSyncStatus(tabId, {
+      state: 'capturing',
+      provider: sttProvider,
+      durationSec: Math.round(durationMs / 1000)
+    });
+
+    // Capture audio via tabCapture + Offscreen (bypasses cross-origin video CORS)
+    let capture = null;
+    let tabCaptureNeedsInvoke = false;
+
+    if (chrome.tabCapture && typeof chrome.tabCapture.getMediaStreamId === 'function') {
+      try {
+        const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tabId });
+        await ensureOffscreenDocument();
+        usedOffscreen = true;
+        capture = await chrome.runtime.sendMessage({
+          target: 'offscreen',
+          type: 'OFFSCREEN_CAPTURE_AUDIO',
+          payload: {
+            streamId,
+            durationMs,
+            frameMs: 100,
+            recordAudio: useAiStt
+          }
+        });
+      } catch (err) {
+        const msg = err?.message || String(err);
+        if (/not been invoked|activeTab|permission/i.test(msg)) {
+          tabCaptureNeedsInvoke = true;
+        }
+      }
+    }
+
+    // Graceful fallback: direct same-origin video.captureStream() inside the player frame
+    if (!capture?.ok) {
+      const fallbackCap = await sendToVideoFrame(tabId, {
+        type: 'CAPTURE_VIDEO_AUDIO_FALLBACK',
+        durationMs,
+        frameMs: 100,
+        recordAudio: useAiStt
+      });
+      if (fallbackCap?.ok) {
+        capture = fallbackCap;
+      } else if (tabCaptureNeedsInvoke) {
+        return {
+          ok: false,
+          needsActionClick: true,
+          error: '請點擊瀏覽器右上角 CueTap 圖示（或學習側欄）中的「自動對軸」來授權分頁收音'
+        };
+      } else {
+        return {
+          ok: false,
+          error: capture?.error || fallbackCap?.error || '無法擷取影片音訊（此網站可能受 DRM 保護，請改用側欄「對齊此句」手動快校）'
+        };
+      }
+    }
+
+    // Verify playback wasn't paused or seeked mid-capture
+    const afterCtx = await sendToVideoFrame(tabId, { type: 'GET_SYNC_CONTEXT' });
+    if (afterCtx?.hasVideo) {
+      const actualVideoDelta = afterCtx.currentTime - beforeCtx.currentTime;
+      const expectedVideoDelta = ((capture.actualDurationMs || durationMs) / 1000) * (beforeCtx.playbackRate || 1);
+      if (actualVideoDelta < 1.5 || Math.abs(actualVideoDelta - expectedVideoDelta) > Math.max(3.5, expectedVideoDelta * 0.45)) {
+        return { ok: false, error: '收音期間偵測到跳轉或暫停，請保持正常播放並重試' };
+      }
+    }
+
+    broadcastAutoSyncStatus(tabId, { state: 'analyzing', provider: sttProvider });
+
+    let result = null;
+    let sttError = '';
+    const langHint = settings.sourceLang !== 'auto' ? settings.sourceLang : beforeCtx.lang || 'auto';
+
+    if (useAiStt && capture.audioBase64) {
+      try {
+        let segments = [];
+        if (sttProvider === 'groq') {
+          segments = await transcribeWithGroqWhisper(capture.audioBase64, capture.mimeType, settings, langHint);
+        } else if (sttProvider === 'gemini') {
+          segments = await transcribeWithGeminiAudio(capture.audioBase64, capture.mimeType, settings, langHint);
+        } else if (sttProvider === 'openai') {
+          segments = await transcribeWithOpenAiWhisper(capture.audioBase64, capture.mimeType, settings, langHint);
+        }
+        if (segments.length) {
+          result = alignByTranscriptMatch(segments, beforeCtx.cues, beforeCtx.currentTime, {
+            maxSearchSec: 240,
+            currentOffsetSec: beforeCtx.offsetSec,
+            currentSyncRate: beforeCtx.syncRate
+          });
+        }
+      } catch (err) {
+        sttError = err?.message || String(err);
+      }
+    }
+
+    // Fallback to local offline VAD correlation if AI STT wasn't used or didn't find a match
+    if (!result?.ok && Array.isArray(capture.vadEnvelope) && capture.vadEnvelope.length >= 25) {
+      const vadRes = alignByVadCorrelation(
+        capture.vadEnvelope,
+        capture.frameMs || 100,
+        beforeCtx.cues,
+        beforeCtx.currentTime,
+        {
+          maxShiftSec: 25,
+          currentOffsetSec: beforeCtx.offsetSec,
+          currentSyncRate: beforeCtx.syncRate
+        }
+      );
+      if (vadRes.ok) {
+        result = vadRes;
+      } else if (!result) {
+        result = vadRes;
+      }
+    }
+
+    if (!result?.ok) {
+      const reason = result?.reason || sttError || '無法在目前片段找到足夠語音特徵，請於角色說話時再試一次';
+      return { ok: false, error: reason };
+    }
+
+    // Apply corrected offset to the video overlay immediately
+    const anchorCueTime = beforeCtx.currentTime * result.syncRate + result.offsetSec;
+    await sendToVideoFrame(tabId, {
+      type: 'VIDEO_COMMAND',
+      command: 'SET_SYNC_STATE',
+      value: {
+        offsetSec: result.offsetSec,
+        syncRate: result.syncRate,
+        method: result.method,
+        provider: result.method === 'ai-stt' ? sttProvider : 'vad',
+        confidence: result.confidence,
+        matchedText: result.matchedText || '',
+        anchor: { videoTime: beforeCtx.currentTime, cueTime: anchorCueTime }
+      }
+    });
+
+    const payload = {
+      ok: true,
+      offsetSec: result.offsetSec,
+      syncRate: result.syncRate,
+      method: result.method,
+      provider: result.method === 'ai-stt' ? sttProvider : 'vad',
+      confidence: result.confidence,
+      matchedText: result.matchedText || ''
+    };
+    chrome.runtime.sendMessage({ type: 'SYNC_STATE_UPDATED', tabId, ...payload }).catch(() => {});
+    return payload;
+  } finally {
+    inFlightAutoSyncTabs.delete(tabId);
+    broadcastAutoSyncStatus(tabId, { state: 'idle' });
+    if (usedOffscreen) {
+      await closeOffscreenDocument();
+    }
+  }
+}
+
 async function broadcastToAllTabs(message) {
   try {
     const tabs = await chrome.tabs.query({});
@@ -986,6 +1392,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         case 'UPDATE_TRANSCRIPT': {
           const tabId = sender?.tab?.id;
           if (tabId != null) {
+            activeVideoFrameByTab.set(tabId, sender.frameId ?? 0);
             const payload = {
               tabId,
               frameId: sender.frameId ?? 0,
@@ -995,6 +1402,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               trackLabel: message.payload?.trackLabel || '',
               cues: (message.payload?.cues || []).slice(0, 2500),
               activeIndex: message.payload?.activeIndex ?? -1,
+              offsetSec: Number(message.payload?.offsetSec) || 0,
+              syncRate: Number(message.payload?.syncRate) || 1,
               updatedAt: Date.now()
             };
             await chrome.storage.session.set({
@@ -1009,6 +1418,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         case 'UPDATE_ACTIVE_CUE': {
           const tabId = sender?.tab?.id;
           if (tabId != null) {
+            if (sender.frameId != null) activeVideoFrameByTab.set(tabId, sender.frameId);
             chrome.runtime
               .sendMessage({
                 type: 'ACTIVE_CUE_PUSH',
@@ -1019,6 +1429,28 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               .catch(() => {});
           }
           sendResponse({ ok: true });
+          return;
+        }
+        case 'SYNC_STATE_REPORT': {
+          const tabId = sender?.tab?.id;
+          if (tabId != null) {
+            chrome.runtime
+              .sendMessage({
+                type: 'SYNC_STATE_UPDATED',
+                tabId,
+                offsetSec: Number(message.offsetSec) || 0,
+                syncRate: Number(message.syncRate) || 1,
+                anchorCount: Number(message.anchorCount) || 0,
+                method: message.method || ''
+              })
+              .catch(() => {});
+          }
+          sendResponse({ ok: true });
+          return;
+        }
+        case 'RUN_AUTO_SYNC': {
+          const result = await handleRunAutoSync(message, sender);
+          sendResponse(result);
           return;
         }
         case 'GET_ACTIVE_TRANSCRIPT': {
@@ -1037,14 +1469,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
         case 'CONTROL_ACTIVE_VIDEO': {
           const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+          let frameResp = null;
           if (activeTab?.id != null) {
-            await chrome.tabs.sendMessage(activeTab.id, {
+            frameResp = await sendToVideoFrame(activeTab.id, {
               type: 'VIDEO_COMMAND',
               command: message.command,
               value: message.value
             });
           }
-          sendResponse({ ok: true });
+          sendResponse({ ok: true, ...(frameResp && typeof frameResp === 'object' ? frameResp : {}) });
           return;
         }
         case 'TOGGLE_WEB_FULLSCREEN': {
