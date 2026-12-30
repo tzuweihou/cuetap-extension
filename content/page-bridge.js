@@ -34,7 +34,7 @@
   });
 
   const SUBTITLE_URL_RE =
-    /(\/api\/timedtext|\.(vtt|srt|ass|ssa|ttml|dfxp)(\?|#|$)|subtitles?|captions?|\/subs\/|tracks?\/.*\.(vtt|srt|txt))/i;
+    /(\/api\/timedtext|\.(vtt|srt|ass|ssa|ttml|dfxp)(\?|#|$)|subtitles?|captions?|\/subs\/|opensubtitles|wyzie|subdl|tracks?\/.*\.(vtt|srt|txt))/i;
   const IGNORE_MEDIA_RE =
     /\.(mp4|m4s|m4v|m4a|ts|webm|mkv|avi|mov|mp3|aac|ogg|jpg|jpeg|png|gif|webp|avif|svg|woff2?|ttf|otf|css|js|wasm)(\?|#|$)/i;
 

@@ -46,6 +46,8 @@
     '.subs-container',
     '.subtitle-overlay',
     '.cc-container',
+    '.vidy-captions',
+    '.vidy-cue',
     '.vtt-cue',
     '[data-subtitle]',
     `[${NATIVE_CAPTION_ATTR}="1"]`
@@ -65,6 +67,8 @@
     '[data-testid="caption_renderer"]',
     '[data-purpose="captions-cue-text"]',
     '.dplayer-subtitle',
+    '.vidy-cue',
+    '.vidy-captions',
     '.vtt-cue',
     '[class*="subtitle" i]:not(#cuetap-shadow-host)',
     '[class*="caption" i]:not(#cuetap-shadow-host)'
@@ -304,7 +308,8 @@
     if (normActive.length < 4) return;
 
     const skipTags = new Set(['SCRIPT', 'STYLE', 'VIDEO', 'AUDIO', 'TRACK', 'SOURCE', 'SVG', 'PATH', 'IFRAME']);
-    const skipControlSelector = '.ytp-chrome-bottom, .ytp-chrome-top, .vjs-control-bar, .jw-controls, .plyr__controls';
+    const skipControlSelector =
+      '.ytp-chrome-bottom, .ytp-chrome-top, .vjs-control-bar, .jw-controls, .plyr__controls, .header-top, .player-surface, .vidy-controls-section';
     let visited = 0;
     const MAX_VISITED = 260;
 
@@ -916,11 +921,14 @@
         return;
       }
 
+      const ignoreUiSel =
+        'button, a, input, select, textarea, [role="button"], [role="menu"], [role="menuitem"], [role="dialog"], .header-top, .player-surface, .vidy-controls-section, .ytp-chrome-bottom, .ytp-chrome-top, .vjs-control-bar, .jw-controls, .plyr__controls';
       const nodes = container.querySelectorAll(DOM_CAPTION_QUERY);
       const pieces = [];
       for (const node of nodes) {
         if (!node || node.id === HOST_ID) continue;
         if (node.closest && node.closest(`#${HOST_ID}`)) continue;
+        if ((node.matches && node.matches(ignoreUiSel)) || (node.closest && node.closest(ignoreUiSel))) continue;
         const txt = Parser.cleanCueText(node.textContent || '');
         if (txt && txt.length <= 280) {
           markDetectedNativeCaptionNode(node);
@@ -995,33 +1003,65 @@
 
   function findPlayerContainer(video) {
     if (!video) return document.body;
-    // Special known player containers first
-    const known = video.closest(
-      '#movie_player, .html5-video-player, .jwplayer, .video-js, .art-video-player, .plyr, .dplayer, .xgplayer, [class*="player" i]'
-    );
-    if (known) return known;
+    const startEl = video.parentElement;
+    if (!startEl) return document.body;
 
-    let parent = video.parentElement;
+    const vRect = video.getBoundingClientRect();
+    const minW = Math.max(160, vRect.width * 0.85);
+    const minH = Math.max(90, vRect.height * 0.85);
+    const isValidContainerBox = (el) => {
+      if (!el || el === video || el.tagName === 'VIDEO') return false;
+      const r = el.getBoundingClientRect();
+      return r.width >= minW && r.height >= minH;
+    };
+
+    // Prefer known player root containers (always starting from parent so <video> itself is never matched)
+    const known = startEl.closest(
+      '#movie_player, .html5-video-player, #vidy-player-wrapper, .vidy-container, .vidy, .jwplayer, .video-js, .art-video-player, .plyr, .dplayer, .xgplayer, [id*="player" i], [class*="player" i]'
+    );
+    if (known && isValidContainerBox(known)) {
+      return known;
+    }
+
+    // Climb to the HIGHEST same-size player ancestor so CueTap escapes inner z-index: 0 video-only layers
+    let bestSameSize = null;
+    let bestPositioned = null;
+    let parent = startEl;
     while (parent && parent !== document.body && parent !== document.documentElement) {
-      const style = window.getComputedStyle(parent);
       const rect = parent.getBoundingClientRect();
-      if (rect.width >= video.getBoundingClientRect().width * 0.9 && style.position !== 'static') {
-        return parent;
+      const style = window.getComputedStyle(parent);
+      const coversVideo = rect.width >= minW && rect.height >= minH;
+      const matchesVideoBox =
+        coversVideo &&
+        rect.width <= Math.max(vRect.width * 1.18, vRect.width + 40) &&
+        rect.height <= Math.max(vRect.height * 1.18, vRect.height + 40);
+
+      if (matchesVideoBox) {
+        bestSameSize = parent;
+        if (style.position !== 'static') {
+          bestPositioned = parent;
+        }
+      } else if (coversVideo && !bestPositioned && style.position !== 'static' && style.zIndex !== '0') {
+        bestPositioned = parent;
       }
       parent = parent.parentElement;
     }
-    return video.parentElement || document.body;
+
+    if (bestPositioned) return bestPositioned;
+    if (bestSameSize) return bestSameSize;
+    return isValidContainerBox(startEl) ? startEl : document.body;
   }
 
   function ensureOverlayMounted(video) {
     if (!video) return;
 
+    const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
     const container =
-      document.fullscreenElement ||
-      document.webkitFullscreenElement ||
-      findPlayerContainer(video);
+      fsEl && fsEl.tagName !== 'VIDEO'
+        ? fsEl
+        : findPlayerContainer(video);
 
-    if (!container) return;
+    if (!container || container.tagName === 'VIDEO') return;
 
     if (!shadowHost) {
       shadowHost = document.createElement('div');
@@ -1039,6 +1079,12 @@
       }
       container.appendChild(shadowHost);
     }
+
+    // If mounted on a zero-height body inside a full-bleed player iframe, use fixed positioning
+    const cRect = container.getBoundingClientRect();
+    const vRect = video.getBoundingClientRect();
+    const needFixed = container === document.body && cRect.height < Math.max(90, vRect.height * 0.5);
+    shadowHost.style.position = needFixed ? 'fixed' : 'absolute';
 
     startDomSubtitleObserver(container);
   }
@@ -1212,7 +1258,7 @@
       .lg-sub-dock {
         position: absolute;
         left: 50%;
-        bottom: max(72px, var(--lg-bottom, 10%));
+        bottom: max(78px, var(--lg-bottom, 11%));
         transform: translateX(-50%);
         display: flex;
         flex-direction: column;

@@ -428,8 +428,8 @@ assert.ok(
 assert.ok(
   overlayCode.includes('.lg-top-dock') &&
     overlayCode.includes('.lg-sub-dock') &&
-    overlayCode.includes('bottom: max(72px, var(--lg-bottom, 10%))'),
-  'Toolbar must dock at top-center and subtitles must preserve >=72px bottom clearance above player progress bars'
+    overlayCode.includes('bottom: max(78px, var(--lg-bottom, 11%))'),
+  'Toolbar must dock at top-center and subtitles must preserve >=78px bottom clearance above player progress bars'
 );
 assert.ok(
   /\.lg-toolbar\s*\{\s*pointer-events:\s*none;/.test(overlayCode),
@@ -479,7 +479,28 @@ assert.ok(
   'Service worker must include dual-endpoint resilient single-line translation fallback'
 );
 
-console.log('✅ All 19 CueTap v1.5.6 verification suites passed!');
+// 20. v1.5.7 VidSrc / Vidy layered-player stacking escape, caption selectors & UI button protection
+const bridgeCode = fs.readFileSync(path.join(ROOT, 'content/page-bridge.js'), 'utf8');
+assert.ok(
+  overlayCode.includes('#vidy-player-wrapper') &&
+    overlayCode.includes('.vidy-container') &&
+    overlayCode.includes("startEl.closest(") &&
+    overlayCode.includes("fsEl.tagName !== 'VIDEO'"),
+  'Overlay must mount on Vidy/VidSrc outer player container and never mount inside <video> or inner z-0 wrappers'
+);
+assert.ok(
+  overlayCode.includes("'.vidy-captions'") &&
+    overlayCode.includes("'.vidy-cue'") &&
+    overlayCode.includes('.vidy-controls-section'),
+  'Overlay must detect/hide Vidy native captions and ignore Vidy header/controls during DOM scans'
+);
+assert.ok(
+  bridgeCode.includes('opensubtitles') && bridgeCode.includes('wyzie'),
+  'Page bridge must intercept OpenSubtitles and Wyzie subtitle endpoints used by VidSrc/Vidy'
+);
+
+console.log('✅ All 20 CueTap v1.5.7 verification suites passed!');
+
 
 
 
