@@ -131,6 +131,7 @@ AI 語境翻譯與整句文法解析 — 開箱即享免費雙語翻譯與基礎
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
+| 1.6.1 | 2026-12-30 | 修復兩項實測關鍵問題：1. 修復純符號／音符字幕（如 `♪ ♪`、`...`、`?!`）及重試耗盡時卡在「翻譯中…」的問題（無文字字幕直接略過翻譯並隱藏空白譯文行，修正 `isUntranslatedEcho` 誤判純符號）；2. 修復跨網域 iframe 影片站（WMOVIES / VidSrc / 1TapTV 等）在 Popup 顯示「尚未偵測到影片播放器」與按自動對軸找不到播放器的問題（新增 `REGISTER_VIDEO_FRAME`、`storage.session` 記憶與 `PING_VIDEO_FRAME` 主動跨層探測） | Draft |
 | 1.6.0 | 2026-12-30 | 自動對軸精準度全面大升級（修復 7 項系統性偏差與誤判）：1. 精準補償 Offscreen / `getUserMedia` 啟動延遲（消除固定 1.0–2.5 秒偏移）與背景計時器抖動；2. Groq／OpenAI Whisper 啟用詞級時間戳（`timestamp_granularities[]=word`）消除開頭靜音偏差與句中起錄錯位；3. 新增跨語言 AI 語音節奏對軸（`ai-vad`，英文配音＋中文字幕也能忽略配樂爆炸精準對軸）；4. 本機 VAD 升級為 FFT 語音頻帶純度加權＋起始邊緣雙重互相關＋z-score 峰度驗證並擴充搜尋至 ±60 秒，杜絕背景噪音亂跳；5. 防止連按自動對軸誤觸假 FPS 漂移；6. 自動善用已填入的任一 AI 金鑰並直接回報靜音或 API 錯誤 | Draft |
 | 1.5.7 | 2026-12-30 | 修復 VidSrc（`vidy.st`／WMOVIES 等現代分層播放器）顯示異常：重構 `findPlayerContainer` 跳脫內層 `z-index: 0` 影片圖層陷阱，正確掛載至外層完整播放器容器（如 `.vidy-container`／`#vidy-player-wrapper`）並防呆禁止掛載進 `<video>` 本身；新增 `.vidy-captions`／`.vidy-cue` 原生字幕辨識與隱藏、保護播放器按鈕與選單不被誤藏、擴充 OpenSubtitles／Wyzie 字幕攔截，並將字幕安全底距調至 `max(78px, 11%)` | Draft |
 | 1.5.6 | 2026-12-30 | 徹底修復部分台詞出現「譯文行重複顯示英文原文、沒有翻譯」問題：新增未翻譯回傳偵測（`isUntranslatedEcho`）與自動單句重試、加入 `clients5.google.com` 雙端點備援、自動修正來源語言設定與台詞文字系統不符（如殘留日文設定觀看英文電影）、縮減單批翻譯字數避免 URL 截斷、禁止將未翻譯原文寫入快取，並將字幕底部安全留白微調至 `max(72px, 10%)` | Draft |

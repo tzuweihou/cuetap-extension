@@ -574,7 +574,38 @@ assert.ok(
   'Overlay must emit wallNow clock and guard automatic FPS drift to >=300s high-confidence AI spans'
 );
 
-console.log('✅ All 21 CueTap v1.6.0 verification suites passed!');
+// 22. v1.6.1 Symbol-only cue translation guard (♪ ♪) & cross-origin iframe video discovery
+assert.equal(
+  isUntranslatedEcho('♪ ♪', '♪ ♪', 'zh-TW'),
+  false,
+  'Music-note / symbol-only cues must NOT be flagged as untranslated echoes'
+);
+assert.equal(
+  isUntranslatedEcho('...', '...', 'zh-TW'),
+  false,
+  'Punctuation-only cues must NOT be flagged as untranslated echoes'
+);
+assert.ok(
+  overlayCode.includes('function needsTranslation(text)') &&
+    overlayCode.includes('if (!needsTranslation(origText))') &&
+    overlayCode.includes("message.type === 'PING_VIDEO_FRAME'") &&
+    overlayCode.includes("type: 'REGISTER_VIDEO_FRAME'"),
+  'Overlay must skip translating symbol-only cues and respond to PING_VIDEO_FRAME for cross-origin iframe discovery'
+);
+assert.ok(
+  swCode.includes('discoverVideoFrameForTab') &&
+    swCode.includes("case 'REGISTER_VIDEO_FRAME'") &&
+    swCode.includes("case 'GET_ACTIVE_FRAME_STATUS'"),
+  'Service worker must support cross-origin iframe video discovery and frame status routing'
+);
+const popupCode = fs.readFileSync(path.join(ROOT, 'popup/popup.js'), 'utf8');
+assert.ok(
+  popupCode.includes("type: 'GET_ACTIVE_FRAME_STATUS'"),
+  'Popup must check active tab video status via Service Worker GET_ACTIVE_FRAME_STATUS'
+);
+
+console.log('✅ All 22 CueTap v1.6.1 verification suites passed!');
+
 
 
 

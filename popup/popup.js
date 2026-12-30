@@ -167,8 +167,8 @@ async function checkActiveTabStatus() {
     }
 
     if (activeTab?.id != null) {
-      const frameResp = await chrome.tabs
-        .sendMessage(activeTab.id, { type: 'GET_FRAME_STATUS' })
+      const frameResp = await chrome.runtime
+        .sendMessage({ type: 'GET_ACTIVE_FRAME_STATUS', tabId: activeTab.id })
         .catch(() => null);
       if (frameResp?.hasVideo) {
         elStatusDot.classList.add('active');

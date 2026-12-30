@@ -128,9 +128,12 @@ function resolveEffectiveSourceLang(text, sourceLang = 'auto', targetLang = 'zh-
 }
 
 function isUntranslatedEcho(orig, translated, targetLang = 'zh-TW') {
+  if (!String(translated || '').trim()) return true;
+  if (!/\p{L}/u.test(String(orig || ''))) return false;
   const norm = (str) => String(str || '').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
   const nOrig = norm(orig);
   const nTrans = norm(translated);
+  if (!nOrig) return false;
   if (!nTrans) return true;
   if (nOrig.length < 4) return false;
   if (nOrig !== nTrans) return false;
@@ -973,16 +976,33 @@ async function closeOffscreenDocument() {
   }
 }
 
+const VIDEO_FRAME_PREFIX = 'cuetap_video_frame_';
+
+async function saveVideoFrameForTab(tabId, frameId) {
+  if (tabId == null || typeof frameId !== 'number') return;
+  activeVideoFrameByTab.set(tabId, frameId);
+  try {
+    await chrome.storage.session.set({ [`${VIDEO_FRAME_PREFIX}${tabId}`]: frameId });
+  } catch {
+    // Ignore
+  }
+}
+
 async function getVideoFrameIdForTab(tabId) {
   if (activeVideoFrameByTab.has(tabId)) {
     return activeVideoFrameByTab.get(tabId);
   }
   try {
-    const key = `${STORAGE_KEYS.TRANSCRIPT_SESSION}_${tabId}`;
-    const res = await chrome.storage.session.get(key);
-    if (res[key] && typeof res[key].frameId === 'number') {
-      activeVideoFrameByTab.set(tabId, res[key].frameId);
-      return res[key].frameId;
+    const fKey = `${VIDEO_FRAME_PREFIX}${tabId}`;
+    const tKey = `${STORAGE_KEYS.TRANSCRIPT_SESSION}_${tabId}`;
+    const res = await chrome.storage.session.get([fKey, tKey]);
+    if (typeof res[fKey] === 'number') {
+      activeVideoFrameByTab.set(tabId, res[fKey]);
+      return res[fKey];
+    }
+    if (res[tKey] && typeof res[tKey].frameId === 'number') {
+      activeVideoFrameByTab.set(tabId, res[tKey].frameId);
+      return res[tKey].frameId;
     }
   } catch {
     // Ignore
@@ -990,16 +1010,41 @@ async function getVideoFrameIdForTab(tabId) {
   return null;
 }
 
+async function discoverVideoFrameForTab(tabId) {
+  // Broadcast a ping to ALL frames; every frame with a <video> phones home with REGISTER_VIDEO_FRAME
+  activeVideoFrameByTab.delete(tabId);
+  chrome.tabs.sendMessage(tabId, { type: 'PING_VIDEO_FRAME' }).catch(() => {});
+  for (let i = 0; i < 6; i++) {
+    await new Promise((r) => setTimeout(r, 45));
+    if (activeVideoFrameByTab.has(tabId)) {
+      return activeVideoFrameByTab.get(tabId);
+    }
+  }
+  return null;
+}
+
 async function sendToVideoFrame(tabId, message) {
-  const frameId = await getVideoFrameIdForTab(tabId);
+  let frameId = await getVideoFrameIdForTab(tabId);
   if (frameId != null) {
     try {
       const resp = await chrome.tabs.sendMessage(tabId, message, { frameId });
       if (resp) return resp;
     } catch {
-      // Fallback to broadcast if frame navigated
+      // Frame may have navigated or reloaded; re-discover below
     }
   }
+
+  // Actively discover cross-origin video iframe (prevents top frame 0 from swallowing message)
+  frameId = await discoverVideoFrameForTab(tabId);
+  if (frameId != null) {
+    try {
+      const resp = await chrome.tabs.sendMessage(tabId, message, { frameId });
+      if (resp) return resp;
+    } catch {
+      // Fall through
+    }
+  }
+
   try {
     return await chrome.tabs.sendMessage(tabId, message);
   } catch {
@@ -1431,7 +1476,9 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   activeVideoFrameByTab.delete(tabId);
   activeCueByTab.delete(tabId);
   inFlightAutoSyncTabs.delete(tabId);
-  chrome.storage.session.remove(`${STORAGE_KEYS.TRANSCRIPT_SESSION}_${tabId}`).catch(() => {});
+  chrome.storage.session
+    .remove([`${STORAGE_KEYS.TRANSCRIPT_SESSION}_${tabId}`, `${VIDEO_FRAME_PREFIX}${tabId}`])
+    .catch(() => {});
 });
 
 chrome.runtime.onInstalled.addListener(async (details) => {
@@ -1736,10 +1783,32 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           sendResponse({ ok: true });
           return;
         }
+        case 'REGISTER_VIDEO_FRAME': {
+          const tabId = sender?.tab?.id;
+          if (tabId != null && typeof sender.frameId === 'number') {
+            await saveVideoFrameForTab(tabId, sender.frameId);
+          }
+          sendResponse({ ok: true });
+          return;
+        }
+        case 'GET_ACTIVE_FRAME_STATUS': {
+          let tabId = message.tabId ?? sender?.tab?.id ?? null;
+          if (tabId == null) {
+            const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+            tabId = activeTab?.id ?? null;
+          }
+          if (tabId == null) {
+            sendResponse({ ok: true, hasVideo: false });
+            return;
+          }
+          const frameResp = await sendToVideoFrame(tabId, { type: 'GET_FRAME_STATUS' });
+          sendResponse({ ok: true, ...(frameResp && typeof frameResp === 'object' ? frameResp : { hasVideo: false }) });
+          return;
+        }
         case 'UPDATE_ACTIVE_CUE': {
           const tabId = sender?.tab?.id;
           if (tabId != null) {
-            if (sender.frameId != null) activeVideoFrameByTab.set(tabId, sender.frameId);
+            if (sender.frameId != null) await saveVideoFrameForTab(tabId, sender.frameId);
             const activeIndex = typeof message.activeIndex === 'number' ? message.activeIndex : -1;
             const displayIndex = typeof message.displayIndex === 'number' ? message.displayIndex : activeIndex;
             activeCueByTab.set(tabId, { activeIndex, displayIndex, updatedAt: Date.now() });

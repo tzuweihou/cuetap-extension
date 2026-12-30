@@ -446,13 +446,17 @@
 
   const transFailState = new Map(); // text -> { count, nextTryAt }
 
+  function needsTranslation(text) {
+    return /\p{L}/u.test(String(text || ''));
+  }
+
   function queueTranslation(texts) {
     if (!settings.enabled || !settings.showTranslation) return;
     let added = false;
     const now = Date.now();
     for (const raw of texts) {
       const t = String(raw || '').trim();
-      if (!t || translationMap.has(t) || inFlightTranslations.has(t)) continue;
+      if (!t || !needsTranslation(t) || translationMap.has(t) || inFlightTranslations.has(t)) continue;
       const fail = transFailState.get(t);
       if (fail && (fail.count >= 3 || now < fail.nextTryAt)) continue;
       translationQueue.add(t);
@@ -513,6 +517,7 @@
         const count = prev.count + 1;
         transFailState.set(orig, { count, nextTryAt: now + count * 2500 });
       }
+      renderCurrentSubtitle(true);
     }
 
     if (translationQueue.size > 0) {
@@ -1091,12 +1096,23 @@
 
   const boundVideos = new WeakSet();
 
+  function registerVideoFrameWithBackend() {
+    if (!activeVideo) return;
+    sendRuntimeMessage({
+      type: 'REGISTER_VIDEO_FRAME',
+      hasVideo: true,
+      paused: Boolean(activeVideo.paused),
+      cueCount: getActiveCues().length
+    });
+  }
+
   function bindVideo(video) {
     if (!video || video === activeVideo) return;
     activeVideo = video;
     lastReportedVideoTime = -1;
     ensureOverlayMounted(video);
     scanVideoTracks(video);
+    registerVideoFrameWithBackend();
 
     if (!boundVideos.has(video)) {
       boundVideos.add(video);
@@ -1112,9 +1128,11 @@
         if (video !== activeVideo) return;
         scanVideoTracks(video);
         ensureOverlayMounted(video);
+        registerVideoFrameWithBackend();
       });
       video.addEventListener('play', () => {
         if (video !== activeVideo) return;
+        registerVideoFrameWithBackend();
         if (Date.now() < popoverPauseGuardUntil) {
           video.pause();
           return;
@@ -3458,13 +3476,20 @@
     }
 
     if (settings.showTranslation) {
-      const trans = translationMap.get(origText);
-      const nextTrans = trans || '翻譯中…';
-      if (ui.transLine.textContent !== nextTrans) {
-        ui.transLine.textContent = nextTrans;
-      }
-      if (!trans) {
-        queueTranslation([origText]);
+      if (!needsTranslation(origText)) {
+        if (ui.transLine.textContent !== '') {
+          ui.transLine.textContent = '';
+        }
+      } else {
+        const trans = translationMap.get(origText);
+        const exhausted = (transFailState.get(origText)?.count || 0) >= 3;
+        const nextTrans = trans || (exhausted ? '' : '翻譯中…');
+        if (ui.transLine.textContent !== nextTrans) {
+          ui.transLine.textContent = nextTrans;
+        }
+        if (!trans && !exhausted) {
+          queueTranslation([origText]);
+        }
       }
     }
   }
@@ -4133,7 +4158,20 @@
       return;
     }
 
+    if (message.type === 'PING_VIDEO_FRAME') {
+      if (!activeVideo || !activeVideo.isConnected) {
+        scanForVideos();
+      }
+      if (activeVideo) {
+        registerVideoFrameWithBackend();
+      }
+      return;
+    }
+
     if (message.type === 'GET_FRAME_STATUS') {
+      if (!activeVideo || !activeVideo.isConnected) {
+        scanForVideos();
+      }
       if (activeVideo) {
         const currentTrack = getActiveTrack();
         sendResponse({
