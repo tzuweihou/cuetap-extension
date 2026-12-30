@@ -288,6 +288,7 @@
     if (normActive.length < 4) return;
 
     const skipTags = new Set(['SCRIPT', 'STYLE', 'VIDEO', 'AUDIO', 'TRACK', 'SOURCE', 'SVG', 'PATH', 'IFRAME']);
+    const skipControlSelector = '.ytp-chrome-bottom, .ytp-chrome-top, .vjs-control-bar, .jw-controls, .plyr__controls';
     let visited = 0;
     const MAX_VISITED = 260;
 
@@ -298,15 +299,22 @@
       for (let i = 0; i < children.length && visited < MAX_VISITED; i++) {
         const el = children[i];
         if (!el || el.id === HOST_ID || skipTags.has(el.tagName)) continue;
+        if (el.matches && el.matches(skipControlSelector)) continue;
         visited++;
 
         if (el.shadowRoot) {
           walk(el.shadowRoot);
         }
 
+        // Skip expensive textContent concatenation on large structural wrappers; drill directly into children
+        if (el.childElementCount > 12) {
+          walk(el);
+          continue;
+        }
+
         const rawTxt = el.textContent || '';
         if (!rawTxt || rawTxt.length > 360) {
-          if (el.children && el.children.length) walk(el);
+          if (el.childElementCount > 0) walk(el);
           continue;
         }
         const normEl = normalizeForCaptionMatch(rawTxt);
@@ -318,7 +326,7 @@
         ) {
           // Prefer hiding the deepest matching leaf container rather than the whole player wrapper
           let childMatches = false;
-          if (el.children && el.children.length) {
+          if (el.childElementCount > 0) {
             for (let j = 0; j < el.children.length; j++) {
               const cn = normalizeForCaptionMatch(el.children[j].textContent || '');
               if (cn.length >= 4 && (cn === normActive || normActive.includes(cn) || cn.includes(normActive))) {
@@ -332,7 +340,7 @@
           } else {
             markDetectedNativeCaptionNode(el);
           }
-        } else if (el.children && el.children.length) {
+        } else if (el.childElementCount > 0) {
           walk(el);
         }
       }
@@ -490,6 +498,7 @@
     offsetSec = 0;
     syncRate = 1;
     syncAnchors = [];
+    pendingRestoredSyncToast = false;
     lastCueIndex = -1;
     lastAutoPausedCueIdx = -1;
     lastReportedVideoTime = -1;
@@ -539,6 +548,10 @@
       pretranslateWindow(Math.max(0, idx));
       renderCurrentSubtitle(true);
       scheduleTranscriptSync();
+      if (pendingRestoredSyncToast && ui) {
+        pendingRestoredSyncToast = false;
+        showHudToast(`已自動套用上次對軸 ${formatSyncBadgeText()} ✓`);
+      }
     }
   }
 
@@ -648,6 +661,9 @@
     if (msg.kind === 'VIDEO_NAVIGATED') {
       currentYoutubeVideoId = '';
       resetTracksForNavigation();
+      setTimeout(() => {
+        restoreSavedVideoSync();
+      }, 180);
       return;
     }
 
@@ -691,11 +707,13 @@
     }
 
     if (msg.kind === 'YOUTUBE_TRACKS' && Array.isArray(msg.tracks) && msg.tracks.length) {
-      if (msg.videoId && msg.videoId !== currentYoutubeVideoId) {
+      const videoChanged = Boolean(msg.videoId && msg.videoId !== currentYoutubeVideoId);
+      if (videoChanged) {
         if (currentYoutubeVideoId) {
           resetTracksForNavigation();
         }
         currentYoutubeVideoId = msg.videoId;
+        await restoreSavedVideoSync(msg.videoId);
       }
       // Choose best source track: prefer manual (non-asr) track matching sourceLang, or English, or first
       const preferred = selectBestYouTubeTrack(msg.tracks);
@@ -2659,20 +2677,61 @@
     }
   }
 
-  function reportSyncState(method = '') {
+  let pendingRestoredSyncToast = false;
+
+  function reportSyncState(method = '', skipPersist = false) {
     sendRuntimeMessage({
       type: 'SYNC_STATE_REPORT',
       offsetSec,
       syncRate,
       anchorCount: syncAnchors.length,
-      method
+      anchors: syncAnchors,
+      method,
+      skipPersist
     });
+  }
+
+  async function restoreSavedVideoSync(videoIdHint = '') {
+    try {
+      const resp = await sendRuntimeMessage({
+        type: 'GET_VIDEO_SYNC',
+        videoId: videoIdHint || currentYoutubeVideoId || ''
+      });
+      const saved = resp?.ok ? resp.sync : null;
+      if (!saved) return false;
+      const savedOffset = Number(saved.offsetSec) || 0;
+      const savedRate = Number(saved.syncRate) || 1;
+      if (Math.abs(savedOffset) < 0.05 && Math.abs(savedRate - 1) < 0.0015) return false;
+
+      offsetSec = Math.round(savedOffset * 100) / 100;
+      syncRate = savedRate >= 0.9 && savedRate <= 1.1 ? Math.round(savedRate * 10000) / 10000 : 1;
+      syncAnchors = Array.isArray(saved.anchors)
+        ? saved.anchors
+            .slice(-2)
+            .filter((a) => a && Number.isFinite(a.videoTime) && Number.isFinite(a.cueTime))
+            .map((a) => ({ videoTime: Number(a.videoTime), cueTime: Number(a.cueTime) }))
+        : [];
+      updateSyncBadgeUI();
+      if (activeVideo) {
+        onVideoTimeUpdate(false);
+      }
+      reportSyncState('restored', true);
+      if (tracksMap.size > 0 && ui) {
+        showHudToast(`已自動套用上次對軸 ${formatSyncBadgeText()} ✓`);
+      } else {
+        pendingRestoredSyncToast = true;
+      }
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   function resetSyncState() {
     offsetSec = 0;
     syncRate = 1;
     syncAnchors = [];
+    pendingRestoredSyncToast = false;
     updateSyncBadgeUI();
     onVideoTimeUpdate();
     reportSyncState('reset');
@@ -2680,6 +2739,7 @@
 
   function adjustOffset(delta) {
     offsetSec = Math.round((offsetSec + delta) * 100) / 100;
+    pendingRestoredSyncToast = false;
     updateSyncBadgeUI();
     onVideoTimeUpdate();
     reportSyncState('manual');
@@ -2724,6 +2784,7 @@
       syncAnchors = [{ videoTime, cueTime }];
     }
 
+    pendingRestoredSyncToast = false;
     updateSyncBadgeUI();
     onVideoTimeUpdate();
     reportSyncState(mode === 'drift' ? 'drift' : 'align-cue');
@@ -2732,11 +2793,11 @@
         ? `已校正漂移 ${syncRate.toFixed(3)}x${fpsHint} ✓`
         : `已對齊此句（偏移 ${formatSyncBadgeText()}）✓`
     );
-    return { offsetSec, syncRate, mode, anchorCount: syncAnchors.length };
+    return { offsetSec, syncRate, mode, anchorCount: syncAnchors.length, anchors: syncAnchors };
   }
 
   function applySyncStateFromBackend(payload) {
-    if (!payload) return;
+    if (!payload) return null;
     if (typeof payload.offsetSec === 'number' && Number.isFinite(payload.offsetSec)) {
       offsetSec = Math.round(payload.offsetSec * 100) / 100;
     }
@@ -2744,7 +2805,7 @@
       syncRate = Math.round(payload.syncRate * 10000) / 10000;
     }
     if (payload.anchor && typeof payload.anchor.videoTime === 'number' && typeof payload.anchor.cueTime === 'number') {
-      if (syncAnchors.length === 1 && Math.abs(payload.anchor.videoTime - syncAnchors[0].videoTime) >= 60) {
+      if (syncAnchors.length >= 1 && Math.abs(payload.anchor.videoTime - syncAnchors[0].videoTime) >= 60) {
         const dv = payload.anchor.videoTime - syncAnchors[0].videoTime;
         const dc = payload.anchor.cueTime - syncAnchors[0].cueTime;
         const rawRate = dc / dv;
@@ -2753,18 +2814,22 @@
           offsetSec = Math.round((payload.anchor.cueTime - payload.anchor.videoTime * syncRate) * 100) / 100;
           syncAnchors = [syncAnchors[0], payload.anchor];
         } else {
+          syncRate = 1;
+          offsetSec = Math.round((payload.anchor.cueTime - payload.anchor.videoTime) * 100) / 100;
           syncAnchors = [payload.anchor];
         }
       } else {
         syncAnchors = [payload.anchor];
       }
     }
+    pendingRestoredSyncToast = false;
     updateSyncBadgeUI();
     onVideoTimeUpdate();
-    reportSyncState(payload.method || 'auto');
+    reportSyncState(payload.method || 'auto', true);
 
     const tag = payload.method === 'ai-stt' ? 'AI 語音' : payload.method === 'vad' ? '本機波形' : '自動';
     showHudToast(`已自動矯正 ${formatSyncBadgeText()}（${tag}）✓`);
+    return { offsetSec, syncRate, anchors: syncAnchors };
   }
 
   function setAutoSyncButtonState(state, durationSec) {
@@ -3819,8 +3884,8 @@
         adjustOffset(value);
         sendResponse({ ok: true, offsetSec, syncRate });
       } else if (command === 'SET_SYNC_STATE' && value && typeof value === 'object') {
-        applySyncStateFromBackend(value);
-        sendResponse({ ok: true, offsetSec, syncRate });
+        const applied = applySyncStateFromBackend(value);
+        sendResponse({ ok: true, offsetSec, syncRate, anchors: syncAnchors, ...(applied || {}) });
       } else if (command === 'ALIGN_TO_CUE' && typeof value === 'number') {
         const res = applyCueAlignmentAnchor(value);
         sendResponse({ ok: Boolean(res), ...(res || {}) });
@@ -3869,7 +3934,8 @@
   async function init() {
     const [settingsResp, vocabResp] = await Promise.all([
       sendRuntimeMessage({ type: 'GET_SETTINGS' }),
-      sendRuntimeMessage({ type: 'GET_VOCAB' })
+      sendRuntimeMessage({ type: 'GET_VOCAB' }),
+      restoreSavedVideoSync()
     ]);
 
     if (settingsResp?.ok && settingsResp.settings) {

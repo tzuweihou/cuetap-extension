@@ -1,7 +1,8 @@
 export const STORAGE_KEYS = {
   SETTINGS: 'cuetap_settings',
   VOCAB: 'cuetap_vocab',
-  TRANSCRIPT_SESSION: 'cuetap_active_transcript'
+  TRANSCRIPT_SESSION: 'cuetap_active_transcript',
+  VIDEO_SYNCS: 'cuetap_video_syncs_v1'
 };
 
 export const LEGACY_STORAGE_KEYS = {

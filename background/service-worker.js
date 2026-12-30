@@ -700,6 +700,99 @@ Return strict JSON: {"readings": {"漢字": "かんじ"}}`;
 
 // --- Automatic Audio-to-Subtitle Sync (MV3 Offscreen + Groq Whisper / Gemini Audio / Local VAD) ---
 
+const MAX_SAVED_VIDEO_SYNCS = 200;
+
+function fetchWithTimeout(url, options = {}, timeoutMs = 22000) {
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    return fetch(url, { ...options, signal: AbortSignal.timeout(timeoutMs) });
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  return fetch(url, { ...options, signal: controller.signal }).finally(() => clearTimeout(timer));
+}
+
+function getCanonicalVideoKey(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || ''));
+    if (!/^https?:$/i.test(u.protocol)) return '';
+    const host = u.hostname.replace(/^www\./i, '').toLowerCase();
+    if (host === 'youtube.com' || host === 'm.youtube.com') {
+      const v = u.searchParams.get('v');
+      if (v) return `yt:${v}`;
+      if (u.pathname.startsWith('/shorts/')) return `yt:${u.pathname.split('/')[2] || ''}`;
+    }
+    if (host === 'youtu.be') {
+      const v = u.pathname.replace(/^\/+/, '').split('/')[0];
+      if (v) return `yt:${v}`;
+    }
+    const keptParams = [];
+    for (const k of ['id', 'v', 'ep', 'episode', 'season', 's', 'e']) {
+      const val = u.searchParams.get(k);
+      if (val) keptParams.push(`${k}=${val}`);
+    }
+    const q = keptParams.length ? `?${keptParams.join('&')}` : '';
+    return `url:${host}${u.pathname}${q}`;
+  } catch {
+    return '';
+  }
+}
+
+async function getSavedVideoSync(rawUrl) {
+  const key = getCanonicalVideoKey(rawUrl);
+  if (!key) return null;
+  try {
+    const res = await chrome.storage.local.get(STORAGE_KEYS.VIDEO_SYNCS);
+    const map = res[STORAGE_KEYS.VIDEO_SYNCS];
+    if (map && map[key]) return map[key];
+  } catch {
+    // Ignore
+  }
+  return null;
+}
+
+async function persistVideoSync(rawUrl, state) {
+  const key = getCanonicalVideoKey(rawUrl);
+  if (!key) return;
+  try {
+    const res = await chrome.storage.local.get(STORAGE_KEYS.VIDEO_SYNCS);
+    const map = (res[STORAGE_KEYS.VIDEO_SYNCS] && typeof res[STORAGE_KEYS.VIDEO_SYNCS] === 'object')
+      ? { ...res[STORAGE_KEYS.VIDEO_SYNCS] }
+      : {};
+
+    const offsetSec = Number(state?.offsetSec) || 0;
+    const syncRate = Number(state?.syncRate) || 1;
+    const isDefault = Math.abs(offsetSec) < 0.05 && Math.abs(syncRate - 1) < 0.0015;
+
+    if (isDefault) {
+      delete map[key];
+    } else {
+      const anchors = Array.isArray(state?.anchors)
+        ? state.anchors
+            .slice(-2)
+            .filter((a) => a && Number.isFinite(a.videoTime) && Number.isFinite(a.cueTime))
+            .map((a) => ({ videoTime: Number(a.videoTime), cueTime: Number(a.cueTime) }))
+        : [];
+      map[key] = {
+        offsetSec: Math.round(offsetSec * 100) / 100,
+        syncRate: Math.round(syncRate * 10000) / 10000,
+        anchors,
+        updatedAt: Date.now()
+      };
+      const entries = Object.entries(map);
+      if (entries.length > MAX_SAVED_VIDEO_SYNCS) {
+        entries.sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0));
+        const trimmed = {};
+        for (const [k, v] of entries.slice(0, MAX_SAVED_VIDEO_SYNCS)) trimmed[k] = v;
+        await chrome.storage.local.set({ [STORAGE_KEYS.VIDEO_SYNCS]: trimmed });
+        return;
+      }
+    }
+    await chrome.storage.local.set({ [STORAGE_KEYS.VIDEO_SYNCS]: map });
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 function base64ToUint8Array(b64) {
   const binary = atob(b64);
   const len = binary.length;
@@ -800,11 +893,11 @@ async function transcribeWithGroqWhisper(audioBase64, mimeType, settings, langHi
   const iso = normalizeIsoLang(langHint);
   if (iso) form.append('language', iso);
 
-  const resp = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+  const resp = await fetchWithTimeout('https://api.groq.com/openai/v1/audio/transcriptions', {
     method: 'POST',
     headers: { Authorization: `Bearer ${settings.groqApiKey}` },
     body: form
-  });
+  }, 22000);
   if (!resp.ok) {
     throw new Error(`Groq Whisper HTTP ${resp.status}`);
   }
@@ -834,11 +927,11 @@ async function transcribeWithOpenAiWhisper(audioBase64, mimeType, settings, lang
   const iso = normalizeIsoLang(langHint);
   if (iso) form.append('language', iso);
 
-  const resp = await fetch(`${base}/audio/transcriptions`, {
+  const resp = await fetchWithTimeout(`${base}/audio/transcriptions`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${settings.openaiApiKey}` },
     body: form
-  });
+  }, 25000);
   if (!resp.ok) {
     throw new Error(`OpenAI Whisper HTTP ${resp.status}`);
   }
@@ -866,7 +959,7 @@ Return strict JSON only:
 {"segments": [{"start": 0.0, "end": 2.4, "text": "spoken line"}]}
 Keep the original spoken language. Exclude sound effects or music.`;
 
-  const resp = await fetch(url, {
+  const resp = await fetchWithTimeout(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -884,7 +977,7 @@ Keep the original spoken language. Exclude sound effects or music.`;
         responseMimeType: 'application/json'
       }
     })
-  });
+  }, 25000);
   if (!resp.ok) {
     throw new Error(`Gemini Audio HTTP ${resp.status}`);
   }
@@ -1016,6 +1109,8 @@ async function handleRunAutoSync(message, sender) {
     let sttError = '';
     const langHint = settings.sourceLang !== 'auto' ? settings.sourceLang : beforeCtx.lang || 'auto';
 
+    const playbackRate = Number(beforeCtx.playbackRate) || 1;
+
     if (useAiStt && capture.audioBase64) {
       try {
         let segments = [];
@@ -1030,7 +1125,8 @@ async function handleRunAutoSync(message, sender) {
           result = alignByTranscriptMatch(segments, beforeCtx.cues, beforeCtx.currentTime, {
             maxSearchSec: 240,
             currentOffsetSec: beforeCtx.offsetSec,
-            currentSyncRate: beforeCtx.syncRate
+            currentSyncRate: beforeCtx.syncRate,
+            playbackRate
           });
         }
       } catch (err) {
@@ -1048,7 +1144,8 @@ async function handleRunAutoSync(message, sender) {
         {
           maxShiftSec: 25,
           currentOffsetSec: beforeCtx.offsetSec,
-          currentSyncRate: beforeCtx.syncRate
+          currentSyncRate: beforeCtx.syncRate,
+          playbackRate
         }
       );
       if (vadRes.ok) {
@@ -1063,9 +1160,10 @@ async function handleRunAutoSync(message, sender) {
       return { ok: false, error: reason };
     }
 
-    // Apply corrected offset to the video overlay immediately
+    // Apply corrected offset to the video overlay immediately (may refine 2-point FPS drift)
     const anchorCueTime = beforeCtx.currentTime * result.syncRate + result.offsetSec;
-    await sendToVideoFrame(tabId, {
+    const anchor = { videoTime: beforeCtx.currentTime, cueTime: anchorCueTime };
+    const frameRes = await sendToVideoFrame(tabId, {
       type: 'VIDEO_COMMAND',
       command: 'SET_SYNC_STATE',
       value: {
@@ -1075,14 +1173,32 @@ async function handleRunAutoSync(message, sender) {
         provider: result.method === 'ai-stt' ? sttProvider : 'vad',
         confidence: result.confidence,
         matchedText: result.matchedText || '',
-        anchor: { videoTime: beforeCtx.currentTime, cueTime: anchorCueTime }
+        anchor
       }
+    });
+
+    const finalOffset =
+      typeof frameRes?.offsetSec === 'number' && Number.isFinite(frameRes.offsetSec)
+        ? frameRes.offsetSec
+        : result.offsetSec;
+    const finalRate =
+      typeof frameRes?.syncRate === 'number' && Number.isFinite(frameRes.syncRate)
+        ? frameRes.syncRate
+        : result.syncRate;
+    const finalAnchors = Array.isArray(frameRes?.anchors) ? frameRes.anchors : [anchor];
+
+    const tabInfo = await chrome.tabs.get(tabId).catch(() => null);
+    await persistVideoSync(tabInfo?.url || sender?.tab?.url || '', {
+      offsetSec: finalOffset,
+      syncRate: finalRate,
+      anchors: finalAnchors
     });
 
     const payload = {
       ok: true,
-      offsetSec: result.offsetSec,
-      syncRate: result.syncRate,
+      offsetSec: finalOffset,
+      syncRate: finalRate,
+      anchorCount: finalAnchors.length,
       method: result.method,
       provider: result.method === 'ai-stt' ? sttProvider : 'vad',
       confidence: result.confidence,
@@ -1221,7 +1337,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             sendResponse({ ok: false, error: 'Unsupported URL scheme' });
             return;
           }
-          const resp = await fetch(url);
+          const resp = await fetchWithTimeout(url, {}, 15000);
           if (!resp.ok) {
             sendResponse({ ok: false, error: `HTTP ${resp.status}` });
             return;
@@ -1446,19 +1562,39 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
         case 'SYNC_STATE_REPORT': {
           const tabId = sender?.tab?.id;
+          const nextOffset = Number(message.offsetSec) || 0;
+          const nextRate = Number(message.syncRate) || 1;
+          if (!message.skipPersist && sender?.tab?.url) {
+            await persistVideoSync(sender.tab.url, {
+              offsetSec: nextOffset,
+              syncRate: nextRate,
+              anchors: Array.isArray(message.anchors) ? message.anchors : []
+            });
+          }
           if (tabId != null) {
             chrome.runtime
               .sendMessage({
                 type: 'SYNC_STATE_UPDATED',
                 tabId,
-                offsetSec: Number(message.offsetSec) || 0,
-                syncRate: Number(message.syncRate) || 1,
+                offsetSec: nextOffset,
+                syncRate: nextRate,
                 anchorCount: Number(message.anchorCount) || 0,
                 method: message.method || ''
               })
               .catch(() => {});
           }
           sendResponse({ ok: true });
+          return;
+        }
+        case 'GET_VIDEO_SYNC': {
+          let sync = null;
+          if (message.videoId) {
+            sync = await getSavedVideoSync(`https://www.youtube.com/watch?v=${encodeURIComponent(String(message.videoId))}`);
+          }
+          if (!sync && sender?.tab?.url) {
+            sync = await getSavedVideoSync(sender.tab.url);
+          }
+          sendResponse({ ok: true, sync });
           return;
         }
         case 'RUN_AUTO_SYNC': {

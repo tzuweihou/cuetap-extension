@@ -339,4 +339,46 @@ for (const htmlRel of ['popup/popup.html', 'sidepanel/sidepanel.html']) {
   }
 }
 
-console.log('✅ All 15 CueTap v1.5.2 verification suites passed!');
+// 16. v1.5.3 Per-video sync persistence, playbackRate scaling, fetch timeouts & DOM scan perf
+// 16a. AI STT alignment at 1.5x playback speed: wall-clock seg.start=2.0s corresponds to videoTime=100+3.0=103.0s
+const stt15x = alignByTranscriptMatch(
+  [
+    { start: 0.0, end: 2.0, text: 'with great power comes great responsibility' },
+    { start: 2.733, end: 4.5, text: 'we have to protect everyone in new york' }
+  ],
+  enCues,
+  100.0,
+  { playbackRate: 1.5 }
+);
+assert.equal(stt15x.ok, true, '1.5x playbackRate STT alignment should succeed');
+assert.ok(Math.abs(stt15x.offsetSec - 32.4) < 0.25, `Expected 1.5x STT offset ~32.4s, got ${stt15x.offsetSec}`);
+
+// 16b. Local VAD alignment at 1.5x playback speed
+const vadEnv15x = [];
+for (let f = 0; f < 100; f++) {
+  const videoT = 100 + f * 0.1 * 1.5;
+  const cueT = videoT + trueShift;
+  const speaking = vadCues.some((c) => cueT >= c.start && cueT <= c.end);
+  vadEnv15x.push(speaking ? 0.92 : 0.05);
+}
+const vadRes15x = alignByVadCorrelation(vadEnv15x, 100, vadCues, 100.0, {
+  maxShiftSec: 20,
+  playbackRate: 1.5
+});
+assert.equal(vadRes15x.ok, true, '1.5x playbackRate VAD alignment should succeed');
+assert.ok(Math.abs(vadRes15x.offsetSec - trueShift) <= 0.3, `Expected 1.5x VAD offset ~${trueShift}s, got ${vadRes15x.offsetSec}`);
+
+// 16c. Persistence, timeout, 3rd-run drift refinement, and DOM optimization contracts
+assert.ok(
+  swCode.includes('persistVideoSync') && swCode.includes("case 'GET_VIDEO_SYNC'") && swCode.includes('fetchWithTimeout'),
+  'Service worker must support per-video sync persistence and fetch timeouts'
+);
+assert.ok(
+  overlayCode.includes('restoreSavedVideoSync') &&
+    overlayCode.includes('syncAnchors.length >= 1 && Math.abs(payload.anchor.videoTime') &&
+    overlayCode.includes('el.childElementCount > 12'),
+  'Overlay must restore saved sync state, support 3rd-run drift refinement, and optimize DOM caption scan'
+);
+
+console.log('✅ All 16 CueTap v1.5.3 verification suites passed!');
+

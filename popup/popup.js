@@ -292,7 +292,7 @@ async function init() {
   elAutoSyncBtn?.addEventListener('click', async () => {
     elAutoSyncBtn.disabled = true;
     if (elAutoSyncLabel) elAutoSyncLabel.textContent = '收音中…';
-    showSyncFeedback('正在靜默收音 10 秒，請保持影片播放勿關閉視窗…');
+    showSyncFeedback('正在背景靜默收音 10 秒，可繼續正常播放…');
     try {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       const resp = await chrome.runtime.sendMessage({

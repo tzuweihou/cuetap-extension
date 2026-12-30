@@ -129,6 +129,8 @@ export function alignByTranscriptMatch(segments, cues, captureStartVideoTime, op
   const maxSearchSec = options.maxSearchSec ?? 240;
   const currentOffsetSec = Number(options.currentOffsetSec) || 0;
   const currentSyncRate = Number(options.currentSyncRate) || 1;
+  const rawPlaybackRate = Number(options.playbackRate) || 1;
+  const playbackRate = rawPlaybackRate >= 0.25 && rawPlaybackRate <= 4 ? rawPlaybackRate : 1;
 
   if (!Array.isArray(segments) || !segments.length || !Array.isArray(cues) || !cues.length) {
     return { ok: false, reason: '缺少語音辨識文字或字幕內容' };
@@ -209,7 +211,7 @@ export function alignByTranscriptMatch(segments, cues, captureStartVideoTime, op
         }
       }
       if (best && best.sim >= 0.34) {
-        const speechVideoTime = captureStartVideoTime + seg.start;
+        const speechVideoTime = captureStartVideoTime + seg.start * playbackRate;
         const offsetSec = best.cand.start - speechVideoTime * currentSyncRate;
         const lengthFactor = Math.min(2.2, Math.sqrt(seg.tokens.length) / 2);
         const uniqueness = Math.max(0.5, best.sim - secondScore * 0.5);
@@ -274,12 +276,15 @@ export function alignByVadCorrelation(vadEnvelope, frameMs, cues, captureStartVi
   const maxShiftSec = options.maxShiftSec ?? 25;
   const currentOffsetSec = Number(options.currentOffsetSec) || 0;
   const currentSyncRate = Number(options.currentSyncRate) || 1;
+  const rawPlaybackRate = Number(options.playbackRate) || 1;
+  const playbackRate = rawPlaybackRate >= 0.25 && rawPlaybackRate <= 4 ? rawPlaybackRate : 1;
 
   if (!Array.isArray(vadEnvelope) || vadEnvelope.length < 25 || !Array.isArray(cues) || !cues.length) {
     return { ok: false, reason: '收音長度不足或無字幕資料' };
   }
 
-  const dtSec = Math.max(0.02, (Number(frameMs) || 100) / 1000);
+  // Each wall-clock sample frameMs covers frameMs * playbackRate * currentSyncRate seconds of cue timeline
+  const dtSec = Math.max(0.02, ((Number(frameMs) || 100) / 1000) * playbackRate * currentSyncRate);
   const n = vadEnvelope.length;
   const durationSec = n * dtSec;
 
