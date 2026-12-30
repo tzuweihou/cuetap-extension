@@ -86,12 +86,19 @@
     let recorder = null;
     const chunks = [];
     const rmsSamples = [];
-    const startedAt = Date.now();
+    let startedAt = Date.now();
+    let endedAt = startedAt;
 
     try {
       const source = audioCtx.createMediaStreamSource(stream);
       // CRITICAL: reconnect to speakers so user continues hearing video playback!
       source.connect(audioCtx.destination);
+
+      // Raw analyser for FFT speech-band purity ratio (300–3400Hz vs bass explosions <250Hz & hiss >4000Hz)
+      const fullAnalyser = audioCtx.createAnalyser();
+      fullAnalyser.fftSize = 1024;
+      fullAnalyser.smoothingTimeConstant = 0.2;
+      source.connect(fullAnalyser);
 
       // Voice-band filter (300Hz–3400Hz) for clean speech-activity RMS extraction
       const highpass = audioCtx.createBiquadFilter();
@@ -110,13 +117,35 @@
       bandpass.connect(analyser);
 
       const timeBuf = new Float32Array(analyser.fftSize);
+      const freqBuf = new Uint8Array(fullAnalyser.frequencyBinCount);
+      const binHz = (audioCtx.sampleRate || 48000) / fullAnalyser.fftSize;
+      const speechBinLo = Math.max(1, Math.floor(300 / binHz));
+      const speechBinHi = Math.min(freqBuf.length - 1, Math.ceil(3400 / binHz));
+      const lowBinHi = Math.max(1, Math.floor(240 / binHz));
+      const highBinLo = Math.min(freqBuf.length - 1, Math.ceil(4200 / binHz));
+
       const sampleRms = () => {
         analyser.getFloatTimeDomainData(timeBuf);
         let sumSq = 0;
         for (let i = 0; i < timeBuf.length; i++) {
           sumSq += timeBuf[i] * timeBuf[i];
         }
-        rmsSamples.push(Math.sqrt(sumSq / timeBuf.length));
+        const voiceRms = Math.sqrt(sumSq / timeBuf.length);
+
+        fullAnalyser.getByteFrequencyData(freqBuf);
+        let speechE = 0;
+        let nonSpeechE = 0;
+        for (let i = 1; i < freqBuf.length; i++) {
+          const e = freqBuf[i] * freqBuf[i];
+          if (i >= speechBinLo && i <= speechBinHi) {
+            speechE += e;
+          } else if (i <= lowBinHi || i >= highBinLo) {
+            nonSpeechE += e;
+          }
+        }
+        const purity = speechE / (speechE + nonSpeechE * 1.15 + 1);
+        // Weight voice RMS by speech-band purity so explosions & bass-heavy music are suppressed
+        rmsSamples.push(voiceRms * (0.25 + 0.75 * purity));
       };
 
       const mimeType = recordAudio ? pickRecorderMimeType() : '';
@@ -134,9 +163,13 @@
           };
           recorder.onerror = () => resolve(null);
         });
-        recorder.start(500);
       }
 
+      // Stamp wall-clock startedAt right at the moment audio recording & VAD sampling actually begin
+      startedAt = Date.now();
+      if (recorder) {
+        recorder.start(500);
+      }
       sampleTimer = setInterval(sampleRms, frameMs);
       sampleRms();
 
@@ -145,10 +178,11 @@
           clearTimeout(stopTimer);
           clearInterval(sampleTimer);
           activeCaptureStop = null;
+          endedAt = Date.now();
           resolve();
         };
         activeCaptureStop = finish;
-        stopTimer = setTimeout(finish, Math.max(3000, Math.min(20000, Number(durationMs) || 9500)));
+        stopTimer = setTimeout(finish, Math.max(3000, Math.min(20000, Number(durationMs) || 10500)));
       });
 
       let audioBase64 = '';
@@ -167,7 +201,9 @@
         ok: true,
         vadEnvelope: rmsToVadEnvelope(rmsSamples),
         frameMs,
-        actualDurationMs: Date.now() - startedAt,
+        startedAt,
+        endedAt,
+        actualDurationMs: Math.max(1000, endedAt - startedAt),
         audioBase64,
         mimeType: finalMime
       };

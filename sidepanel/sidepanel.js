@@ -274,7 +274,14 @@ elSpAutoSyncBtn?.addEventListener('click', async () => {
     if (resp?.ok) {
       updateSyncBadge(resp.offsetSec, resp.syncRate);
       const sign = resp.offsetSec >= 0 ? '+' : '';
-      const tag = resp.method === 'ai-stt' ? 'AI 語音比對' : '本機波形對齊';
+      const tag =
+        resp.method === 'ai-stt'
+          ? resp.wordAnchored
+            ? 'AI 詞級比對'
+            : 'AI 語音比對'
+          : resp.method === 'ai-vad'
+          ? 'AI 語音節奏對齊'
+          : '本機波形對齊';
       setSyncStatusLine(`已自動矯正 ${sign}${resp.offsetSec.toFixed(1)}s（${tag}）✓`, 'ok');
     } else {
       setSyncStatusLine(resp?.error || '自動對軸失敗，請點擊下方台詞旁的「對齊」手動快校', 'err');

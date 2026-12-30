@@ -220,7 +220,7 @@ for (const loc of locales) {
 }
 
 // 14. Verify 3-in-1 Auto-Sync Engine (Linear FPS drift, AI STT fuzzy match, Local VAD correlation)
-const { computeLinearSync, alignByTranscriptMatch, alignByVadCorrelation } = await import('../shared/sync-engine.js');
+const { computeLinearSync, alignByTranscriptMatch, alignByVadCorrelation, buildSpeechEnvelopeFromSegments } = await import('../shared/sync-engine.js');
 assert.ok(fs.existsSync(path.join(ROOT, 'offscreen/audio-sync.html')), 'Offscreen HTML missing');
 assert.ok(manifest.permissions.includes('tabCapture') && manifest.permissions.includes('offscreen'), 'Must declare tabCapture & offscreen permissions');
 
@@ -375,7 +375,7 @@ assert.ok(
 );
 assert.ok(
   overlayCode.includes('restoreSavedVideoSync') &&
-    overlayCode.includes('syncAnchors.length >= 1 && Math.abs(payload.anchor.videoTime') &&
+    overlayCode.includes('syncAnchors.length >= 1') &&
     overlayCode.includes('el.childElementCount > 12'),
   'Overlay must restore saved sync state, support 3rd-run drift refinement, and optimize DOM caption scan'
 );
@@ -499,7 +499,83 @@ assert.ok(
   'Page bridge must intercept OpenSubtitles and Wyzie subtitle endpoints used by VidSrc/Vidy'
 );
 
-console.log('✅ All 20 CueTap v1.5.7 verification suites passed!');
+// 21. v1.6.0 Auto-Sync precision overhaul (word timestamps, cross-language AI-VAD, z-score noise rejection, latency compensation)
+// 21a. Whisper leading-silence bug: segment reports start=0.0 even though first word starts at 2.60s
+const leadingSilenceStt = alignByTranscriptMatch(
+  [{ start: 0.0, end: 5.8, text: 'with great power comes great responsibility' }],
+  enCues,
+  100.0,
+  {
+    words: [
+      { word: 'with', start: 2.6, end: 2.9 },
+      { word: 'great', start: 2.9, end: 3.3 },
+      { word: 'power', start: 3.3, end: 3.8 },
+      { word: 'comes', start: 3.8, end: 4.2 },
+      { word: 'great', start: 4.2, end: 4.7 },
+      { word: 'responsibility', start: 4.7, end: 5.7 }
+    ]
+  }
+);
+assert.equal(leadingSilenceStt.ok, true, 'Word-anchored STT alignment should succeed');
+assert.equal(leadingSilenceStt.wordAnchored, true, 'Result must indicate word-level anchoring');
+// True cue starts at 132.4s, speech started at 100.0 + 2.6 = 102.6s -> exact offset = +29.8s (NOT +32.4s!)
+assert.ok(
+  Math.abs(leadingSilenceStt.offsetSec - 29.8) < 0.15,
+  `Expected word-anchored offset ~29.8s (compensating 2.6s leading silence), got ${leadingSilenceStt.offsetSec}`
+);
+
+// 21b. Cross-language AI-VAD alignment: English speech rhythm aligned against Chinese subtitles shifted +38.0s!
+const zhShiftedCues = [
+  { start: 139.0, end: 140.5, text: '第一句中文台詞' },
+  { start: 143.2, end: 145.4, text: '第二句中文台詞' },
+  { start: 147.2, end: 149.0, text: '第三句中文台詞' },
+  { start: 151.2, end: 153.6, text: '第四句中文台詞' }
+];
+const aiVadEnv = buildSpeechEnvelopeFromSegments(
+  [
+    { start: 1.0, end: 2.5, text: 'first line' },
+    { start: 5.2, end: 7.4, text: 'second line' },
+    { start: 9.2, end: 11.0, text: 'third line' }
+  ],
+  [],
+  12.0,
+  100
+);
+const crossLangRes = alignByVadCorrelation(aiVadEnv, 100, zhShiftedCues, 100.0, {
+  maxShiftSec: 60,
+  methodTag: 'ai-vad'
+});
+assert.equal(crossLangRes.ok, true, 'Cross-language AI-VAD alignment at +38s should succeed');
+assert.equal(crossLangRes.method, 'ai-vad');
+assert.ok(
+  Math.abs(crossLangRes.offsetSec - 38.0) <= 0.25,
+  `Expected cross-language AI-VAD offset ~38.0s, got ${crossLangRes.offsetSec}`
+);
+
+// 21c. Strict VAD noise rejection: flat/random uncorrelated movie noise must NOT produce a false positive
+const noiseEnv = Array.from({ length: 120 }, (_, i) => (Math.sin(i * 1.7) * 0.5 + 0.5) * 0.6 + 0.2);
+const noiseRes = alignByVadCorrelation(noiseEnv, 100, zhShiftedCues, 100.0, { maxShiftSec: 60 });
+assert.equal(noiseRes.ok, false, 'Uncorrelated periodic/noise envelope must be rejected instead of jumping randomly');
+
+// 21d. Latency compensation, word granularities, FFT speech purity, and repeat-sync drift guard contracts
+assert.ok(
+  swCode.includes('exactCaptureStartVideoTime') &&
+    swCode.includes("form.append('timestamp_granularities[]', 'word')") &&
+    swCode.includes('buildSpeechEnvelopeFromSegments'),
+  'Service worker must compensate startup latency, request Whisper word timestamps, and support AI-VAD fallback'
+);
+assert.ok(
+  offscreenCode.includes('speechBinLo') && offscreenCode.includes('startedAt'),
+  'Offscreen audio capture must compute FFT speech-band purity and return exact startedAt'
+);
+assert.ok(
+  overlayCode.includes('wallNow: Date.now()') &&
+    overlayCode.includes('Math.abs(payload.anchor.videoTime - syncAnchors[0].videoTime) >= 300'),
+  'Overlay must emit wallNow clock and guard automatic FPS drift to >=300s high-confidence AI spans'
+);
+
+console.log('✅ All 21 CueTap v1.6.0 verification suites passed!');
+
 
 
 

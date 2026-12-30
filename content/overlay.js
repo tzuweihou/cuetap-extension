@@ -2988,11 +2988,22 @@
       syncRate = Math.round(payload.syncRate * 10000) / 10000;
     }
     if (payload.anchor && typeof payload.anchor.videoTime === 'number' && typeof payload.anchor.cueTime === 'number') {
-      if (syncAnchors.length >= 1 && Math.abs(payload.anchor.videoTime - syncAnchors[0].videoTime) >= 60) {
+      const canAutoDrift =
+        payload.method === 'ai-stt' &&
+        (Number(payload.confidence) || 0) >= 0.65 &&
+        syncAnchors.length >= 1 &&
+        Math.abs(payload.anchor.videoTime - syncAnchors[0].videoTime) >= 300;
+
+      if (canAutoDrift) {
         const dv = payload.anchor.videoTime - syncAnchors[0].videoTime;
         const dc = payload.anchor.cueTime - syncAnchors[0].cueTime;
         const rawRate = dc / dv;
-        if (rawRate >= 0.92 && rawRate <= 1.08 && Math.abs(rawRate - 1) >= 0.002) {
+        const nearStandardFps =
+          Math.abs(rawRate - 1.0427) < 0.008 ||
+          Math.abs(rawRate - 0.959) < 0.008 ||
+          Math.abs(rawRate - 1.001) < 0.0025 ||
+          Math.abs(rawRate - 0.999) < 0.0025;
+        if (rawRate >= 0.92 && rawRate <= 1.08 && Math.abs(rawRate - 1) >= 0.002 && (nearStandardFps || Math.abs(dv) >= 600)) {
           syncRate = Math.round(rawRate * 10000) / 10000;
           offsetSec = Math.round((payload.anchor.cueTime - payload.anchor.videoTime * syncRate) * 100) / 100;
           syncAnchors = [syncAnchors[0], payload.anchor];
@@ -3002,7 +3013,10 @@
           syncAnchors = [payload.anchor];
         }
       } else {
-        syncAnchors = [payload.anchor];
+        // Avoid corrupting syncRate on repeated Auto-Sync clicks over short spans or noisy VAD
+        syncRate = 1;
+        offsetSec = Math.round((payload.anchor.cueTime - payload.anchor.videoTime) * 100) / 100;
+        syncAnchors = payload.method === 'ai-stt' ? [payload.anchor] : [];
       }
     }
     pendingRestoredSyncToast = false;
@@ -3010,7 +3024,16 @@
     onVideoTimeUpdate();
     reportSyncState(payload.method || 'auto', true);
 
-    const tag = payload.method === 'ai-stt' ? 'AI 語音' : payload.method === 'vad' ? '本機波形' : '自動';
+    const tag =
+      payload.method === 'ai-stt'
+        ? payload.wordAnchored
+          ? 'AI 詞級'
+          : 'AI 語音'
+        : payload.method === 'ai-vad'
+        ? 'AI 語音節奏'
+        : payload.method === 'vad'
+        ? '本機波形'
+        : '自動';
     showHudToast(`已自動矯正 ${formatSyncBadgeText()}（${tag}）✓`);
     return { offsetSec, syncRate, anchors: syncAnchors };
   }
@@ -3041,7 +3064,7 @@
     }
   }
 
-  async function captureVideoAudioFallback({ durationMs = 9500, frameMs = 100, recordAudio = true }) {
+  async function captureVideoAudioFallback({ durationMs = 10500, frameMs = 100, recordAudio = true }) {
     if (!activeVideo) return { ok: false, error: '找不到作用中影片' };
     const captureFn = activeVideo.captureStream || activeVideo.mozCaptureStream;
     if (typeof captureFn !== 'function') {
@@ -3063,6 +3086,11 @@
         await audioCtx.resume().catch(() => {});
       }
       const source = audioCtx.createMediaStreamSource(audioOnly);
+      const fullAnalyser = audioCtx.createAnalyser();
+      fullAnalyser.fftSize = 1024;
+      fullAnalyser.smoothingTimeConstant = 0.2;
+      source.connect(fullAnalyser);
+
       const highpass = audioCtx.createBiquadFilter();
       highpass.type = 'highpass';
       highpass.frequency.value = 260;
@@ -3078,11 +3106,29 @@
 
       const rmsSamples = [];
       const buf = new Float32Array(analyser.fftSize);
+      const freqBuf = new Uint8Array(fullAnalyser.frequencyBinCount);
+      const binHz = (audioCtx.sampleRate || 48000) / fullAnalyser.fftSize;
+      const speechBinLo = Math.max(1, Math.floor(300 / binHz));
+      const speechBinHi = Math.min(freqBuf.length - 1, Math.ceil(3400 / binHz));
+      const lowBinHi = Math.max(1, Math.floor(240 / binHz));
+      const highBinLo = Math.min(freqBuf.length - 1, Math.ceil(4200 / binHz));
+
       const sample = () => {
         analyser.getFloatTimeDomainData(buf);
         let sq = 0;
         for (let i = 0; i < buf.length; i++) sq += buf[i] * buf[i];
-        rmsSamples.push(Math.sqrt(sq / buf.length));
+        const voiceRms = Math.sqrt(sq / buf.length);
+
+        fullAnalyser.getByteFrequencyData(freqBuf);
+        let speechE = 0;
+        let nonSpeechE = 0;
+        for (let i = 1; i < freqBuf.length; i++) {
+          const e = freqBuf[i] * freqBuf[i];
+          if (i >= speechBinLo && i <= speechBinHi) speechE += e;
+          else if (i <= lowBinHi || i >= highBinLo) nonSpeechE += e;
+        }
+        const purity = speechE / (speechE + nonSpeechE * 1.15 + 1);
+        rmsSamples.push(voiceRms * (0.25 + 0.75 * purity));
       };
 
       const chunks = [];
@@ -3106,14 +3152,17 @@
           recorder.onstop = () => resolve(new Blob(chunks, { type: mimeType || 'audio/webm' }));
           recorder.onerror = () => resolve(null);
         });
-        recorder.start(500);
       }
 
       const startedAt = Date.now();
+      if (recorder) {
+        recorder.start(500);
+      }
       sampleTimer = setInterval(sample, frameMs);
       sample();
-      await new Promise((r) => setTimeout(r, Math.max(3000, Math.min(18000, Number(durationMs) || 9500))));
+      await new Promise((r) => setTimeout(r, Math.max(3000, Math.min(20000, Number(durationMs) || 10500))));
       clearInterval(sampleTimer);
+      const endedAt = Date.now();
 
       let audioBase64 = '';
       if (recorder && recorder.state !== 'inactive') {
@@ -3151,7 +3200,9 @@
         ok: true,
         vadEnvelope,
         frameMs,
-        actualDurationMs: Date.now() - startedAt,
+        startedAt,
+        endedAt,
+        actualDurationMs: Math.max(1000, endedAt - startedAt),
         audioBase64,
         mimeType: mimeType || 'audio/webm'
       };
@@ -4109,7 +4160,10 @@
         sendResponse({
           hasVideo: true,
           paused: Boolean(activeVideo.paused),
+          muted: Boolean(activeVideo.muted),
+          volume: typeof activeVideo.volume === 'number' ? activeVideo.volume : 1,
           currentTime: Number(activeVideo.currentTime) || 0,
+          wallNow: Date.now(),
           playbackRate: Number(activeVideo.playbackRate) || 1,
           offsetSec,
           syncRate,

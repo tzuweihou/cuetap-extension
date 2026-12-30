@@ -301,7 +301,14 @@ async function init() {
       });
       if (resp?.ok) {
         const sign = resp.offsetSec >= 0 ? '+' : '';
-        const modeTag = resp.method === 'ai-stt' ? 'AI 語音' : '本機波形';
+        const modeTag =
+          resp.method === 'ai-stt'
+            ? resp.wordAnchored
+              ? 'AI 詞級'
+              : 'AI 語音'
+            : resp.method === 'ai-vad'
+            ? 'AI 語音節奏'
+            : '本機波形';
         showSyncFeedback(`已自動矯正 ${sign}${resp.offsetSec.toFixed(1)}s（${modeTag}）✓`, 'ok');
       } else {
         showSyncFeedback(resp?.error || '自動對軸失敗，請改用側欄「對齊此句」', 'err');

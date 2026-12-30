@@ -121,9 +121,44 @@ function tokenSimilarity(tokensA, tokensB) {
 }
 
 /**
- * Aligns transcribed speech segments [{ start, end, text }] (relative to captureStartVideoTime)
- * against full subtitle cues [{ start, end, text }].
- * Uses multi-segment voting + offset clustering for ±0.1s robustness.
+ * Builds a clean, music-free 0..1 speech-activity envelope directly from AI STT
+ * word/segment timestamps. Enables accurate alignment even across different
+ * languages (e.g. English movie audio + Chinese subtitle file).
+ */
+export function buildSpeechEnvelopeFromSegments(segments, words, durationSec, frameMs = 100) {
+  const dt = Math.max(0.02, (Number(frameMs) || 100) / 1000);
+  const totalSec = Math.max(3, Number(durationSec) || 10);
+  const n = Math.max(30, Math.round(totalSec / dt));
+  const env = new Array(n).fill(0);
+
+  const spans =
+    Array.isArray(words) && words.length >= 4
+      ? words
+          .map((w) => ({ start: Number(w.start) || 0, end: Math.max(Number(w.end) || 0, (Number(w.start) || 0) + 0.12) }))
+          .filter((w) => w.end > w.start)
+      : Array.isArray(segments)
+      ? segments
+          .map((s) => ({ start: Number(s.start) || 0, end: Number(s.end) || 0 }))
+          .filter((s) => s.end > s.start)
+      : [];
+
+  if (!spans.length) return [];
+
+  for (const sp of spans) {
+    const i0 = Math.max(0, Math.floor(sp.start / dt));
+    const i1 = Math.min(n - 1, Math.ceil(sp.end / dt));
+    for (let i = i0; i <= i1; i++) {
+      env[i] = 1;
+    }
+  }
+  return env;
+}
+
+/**
+ * Aligns transcribed speech segments [{ start, end, text }] (and optional word-level
+ * timestamps [{ word, start, end }]) relative to captureStartVideoTime against full
+ * subtitle cues [{ start, end, text }].
+ * Handles leading silence via word timestamps, mid-sentence clip starts, and ±0.1s clustering.
  */
 export function alignByTranscriptMatch(segments, cues, captureStartVideoTime, options = {}) {
   const maxSearchSec = options.maxSearchSec ?? 240;
@@ -131,39 +166,111 @@ export function alignByTranscriptMatch(segments, cues, captureStartVideoTime, op
   const currentSyncRate = Number(options.currentSyncRate) || 1;
   const rawPlaybackRate = Number(options.playbackRate) || 1;
   const playbackRate = rawPlaybackRate >= 0.25 && rawPlaybackRate <= 4 ? rawPlaybackRate : 1;
+  const words = Array.isArray(options.words)
+    ? options.words
+        .map((w) => ({
+          start: Math.max(0, Number(w.start) || 0),
+          end: Math.max(0, Number(w.end) || 0),
+          raw: String(w.word || w.text || '').trim(),
+          tokens: tokenizeForAlignment(w.word || w.text || '')
+        }))
+        .filter((w) => w.raw && w.end >= w.start)
+    : [];
 
-  if (!Array.isArray(segments) || !segments.length || !Array.isArray(cues) || !cues.length) {
+  if ((!Array.isArray(segments) || !segments.length) && !words.length) {
+    return { ok: false, reason: '缺少語音辨識文字或字幕內容' };
+  }
+  if (!Array.isArray(cues) || !cues.length) {
     return { ok: false, reason: '缺少語音辨識文字或字幕內容' };
   }
 
-  const validSegs = segments
-    .map((s) => ({
-      start: Math.max(0, Number(s.start) || 0),
-      end: Math.max(0, Number(s.end) || 0),
-      text: String(s.text || '').trim(),
-      tokens: tokenizeForAlignment(s.text)
-    }))
+  // Refine segment start/end using word timestamps to eliminate Whisper's leading-silence start=0.0 bias
+  const rawSegs = Array.isArray(segments) ? segments : [];
+  const validSegs = rawSegs
+    .map((s) => {
+      let start = Math.max(0, Number(s.start) || 0);
+      let end = Math.max(start, Number(s.end) || 0);
+      const text = String(s.text || '').trim();
+      const tokens = tokenizeForAlignment(text);
+
+      if (words.length && tokens.length >= 2) {
+        const segWords = words.filter((w) => w.start >= start - 0.15 && w.end <= end + 0.25);
+        if (segWords.length) {
+          start = segWords[0].start;
+          end = Math.max(start + 0.1, segWords[segWords.length - 1].end);
+        }
+      }
+      return { start, end, text, tokens };
+    })
     .filter((s) => s.tokens.length >= 2);
 
-  if (!validSegs.length) {
+  // Build additional word-level sliding phrase probes (5-word & 8-word spans) for sub-0.1s onset anchoring
+  const wordProbes = [];
+  if (words.length >= 4) {
+    const winSizes = [5, 8];
+    for (const win of winSizes) {
+      if (words.length < win) continue;
+      for (let i = 0; i <= words.length - win; i += 2) {
+        const slice = words.slice(i, i + win);
+        const text = slice.map((w) => w.raw).join(' ').trim();
+        const tokens = tokenizeForAlignment(text);
+        if (tokens.length >= 3) {
+          wordProbes.push({
+            start: slice[0].start,
+            end: slice[slice.length - 1].end,
+            text,
+            tokens,
+            isWordProbe: true
+          });
+        }
+      }
+    }
+  }
+
+  if (!validSegs.length && !wordProbes.length) {
     return { ok: false, reason: '此片段未辨識到足夠對話內容，請在有人說話時重試' };
   }
 
-  // Also add a combined full-clip segment to catch matches spanning multiple cues
-  const allText = validSegs.map((s) => s.text).join(' ');
-  const combinedTokens = tokenizeForAlignment(allText);
-  const probeSegs = [...validSegs];
-  if (validSegs.length > 1 && combinedTokens.length >= 4) {
-    probeSegs.push({
-      start: validSegs[0].start,
-      end: validSegs[validSegs.length - 1].end,
-      text: allText,
-      tokens: combinedTokens,
-      isCombined: true
-    });
+  const probeSegs = [...validSegs, ...wordProbes];
+  if (validSegs.length > 1) {
+    const allText = validSegs.map((s) => s.text).join(' ');
+    const combinedTokens = tokenizeForAlignment(allText);
+    if (combinedTokens.length >= 4) {
+      probeSegs.push({
+        start: validSegs[0].start,
+        end: validSegs[validSegs.length - 1].end,
+        text: allText,
+        tokens: combinedTokens,
+        isCombined: true
+      });
+    }
   }
 
   const centerCueTime = captureStartVideoTime * currentSyncRate + currentOffsetSec;
+
+  const estimateMatchedCueTime = (seg, cand) => {
+    // If segment starts right at 0.0s (recording likely cut mid-sentence) and matches the tail of a longer cue,
+    // anchor on the matched opening token position or cue end instead of blindly assuming cand.start.
+    if (seg.start < 0.25 && cand.tokens.length >= seg.tokens.length + 2) {
+      const firstIdx = cand.tokens.indexOf(seg.tokens[0]);
+      if (firstIdx > 0) {
+        const frac = Math.min(0.85, firstIdx / cand.tokens.length);
+        return cand.start + frac * Math.max(0.5, cand.end - cand.start);
+      }
+      if (seg.end > 0.4 && cand.end > cand.start) {
+        return Math.max(cand.start, cand.end - seg.end * playbackRate * currentSyncRate);
+      }
+    }
+    // For word-level probes inside a longer cue, interpolate by first matching token position
+    if (seg.isWordProbe && cand.tokens.length > seg.tokens.length) {
+      const firstIdx = cand.tokens.indexOf(seg.tokens[0]);
+      if (firstIdx > 0) {
+        const frac = Math.min(0.85, firstIdx / cand.tokens.length);
+        return cand.start + frac * Math.max(0.5, cand.end - cand.start);
+      }
+    }
+    return cand.start;
+  };
 
   const runSearch = (radiusSec) => {
     const windowCues = [];
@@ -180,7 +287,7 @@ export function alignByTranscriptMatch(segments, cues, captureStartVideoTime, op
     for (let i = 0; i < windowCues.length; i++) {
       const c1 = windowCues[i];
       if (c1.tokens.length >= 2) {
-        candidates.push({ start: c1.start, text: c1.text, tokens: c1.tokens });
+        candidates.push({ start: c1.start, end: c1.end, text: c1.text, tokens: c1.tokens });
       }
       if (i + 1 < windowCues.length) {
         const c2 = windowCues[i + 1];
@@ -189,6 +296,7 @@ export function alignByTranscriptMatch(segments, cues, captureStartVideoTime, op
           if (mergedTokens.length >= 3) {
             candidates.push({
               start: c1.start,
+              end: c2.end,
               text: `${c1.text} ${c2.text}`,
               tokens: mergedTokens
             });
@@ -212,15 +320,20 @@ export function alignByTranscriptMatch(segments, cues, captureStartVideoTime, op
       }
       if (best && best.sim >= 0.34) {
         const speechVideoTime = captureStartVideoTime + seg.start * playbackRate;
-        const offsetSec = best.cand.start - speechVideoTime * currentSyncRate;
+        const matchedCueTime = estimateMatchedCueTime(seg, best.cand);
+        const offsetSec = matchedCueTime - speechVideoTime * currentSyncRate;
         const lengthFactor = Math.min(2.2, Math.sqrt(seg.tokens.length) / 2);
         const uniqueness = Math.max(0.5, best.sim - secondScore * 0.5);
+        // Slightly down-weight seg.start === 0.0 when cleaner later onsets exist
+        const onsetWeight = seg.start >= 0.25 ? 1.25 : 0.78;
+        const probeWeight = seg.isWordProbe ? 1.15 : seg.isCombined ? 1.1 : 1;
         votes.push({
           offsetSec,
           sim: best.sim,
-          weight: best.sim * best.sim * lengthFactor * uniqueness * (seg.isCombined ? 1.25 : 1),
+          weight: best.sim * best.sim * lengthFactor * uniqueness * onsetWeight * probeWeight,
           segText: seg.text,
-          cueText: best.cand.text
+          cueText: best.cand.text,
+          hasWordTimestamps: words.length > 0
         });
       }
     }
@@ -233,13 +346,13 @@ export function alignByTranscriptMatch(segments, cues, captureStartVideoTime, op
     votes = runSearch(900);
   }
   if (!votes.length) {
-    return { ok: false, reason: '找不到與語音相符的字幕台詞（可能語言不符或字幕缺失）' };
+    return { ok: false, reason: '找不到與語音相符的字幕台詞（可能字幕語言與配音不同，或字幕缺失）' };
   }
 
-  // Cluster votes within ±0.85s to find strongest consensus offset
+  // Cluster votes within ±0.75s to find strongest consensus offset
   let bestCluster = null;
   for (const anchor of votes) {
-    const members = votes.filter((v) => Math.abs(v.offsetSec - anchor.offsetSec) <= 0.85);
+    const members = votes.filter((v) => Math.abs(v.offsetSec - anchor.offsetSec) <= 0.75);
     const totalWeight = members.reduce((sum, m) => sum + m.weight, 0);
     if (!bestCluster || totalWeight > bestCluster.totalWeight) {
       bestCluster = { members, totalWeight };
@@ -250,10 +363,10 @@ export function alignByTranscriptMatch(segments, cues, captureStartVideoTime, op
     bestCluster.members.reduce((sum, m) => sum + m.offsetSec * m.weight, 0) /
     bestCluster.totalWeight;
   const topVote = bestCluster.members.reduce((a, b) => (b.sim > a.sim ? b : a));
-  const consensusBonus = Math.min(0.2, (bestCluster.members.length - 1) * 0.08);
+  const consensusBonus = Math.min(0.22, (bestCluster.members.length - 1) * 0.06);
   const confidence = Math.min(0.99, roundTo(topVote.sim + consensusBonus, 2));
 
-  if (confidence < 0.36) {
+  if (confidence < 0.38) {
     return { ok: false, reason: '語音比對信心度偏低，請在對話較清楚的片段重試' };
   }
 
@@ -262,6 +375,7 @@ export function alignByTranscriptMatch(segments, cues, captureStartVideoTime, op
     offsetSec: roundTo(weightedOffset, 2),
     syncRate: currentSyncRate,
     confidence,
+    wordAnchored: words.length > 0,
     matchedText: topVote.segText.slice(0, 60),
     matchedCueText: topVote.cueText.slice(0, 60),
     method: 'ai-stt'
@@ -269,15 +383,18 @@ export function alignByTranscriptMatch(segments, cues, captureStartVideoTime, op
 }
 
 /**
- * Aligns a local 0..1 Voice Activity Detection envelope (sampled every frameMs)
- * against subtitle cue speech-presence using Normalized Cross-Correlation (NCC).
+ * Aligns a 0..1 Voice Activity Detection envelope (sampled every frameMs)
+ * against subtitle cue speech-presence + onset edges using Normalized Cross-Correlation (NCC)
+ * with strict z-score peak validation to prevent random noise false positives.
  */
 export function alignByVadCorrelation(vadEnvelope, frameMs, cues, captureStartVideoTime, options = {}) {
-  const maxShiftSec = options.maxShiftSec ?? 25;
+  const maxShiftSec = options.maxShiftSec ?? 60;
   const currentOffsetSec = Number(options.currentOffsetSec) || 0;
   const currentSyncRate = Number(options.currentSyncRate) || 1;
   const rawPlaybackRate = Number(options.playbackRate) || 1;
   const playbackRate = rawPlaybackRate >= 0.25 && rawPlaybackRate <= 4 ? rawPlaybackRate : 1;
+  const minScore = options.minScore ?? 0.30;
+  const minZScore = options.minZScore ?? 2.4;
 
   if (!Array.isArray(vadEnvelope) || vadEnvelope.length < 25 || !Array.isArray(cues) || !cues.length) {
     return { ok: false, reason: '收音長度不足或無字幕資料' };
@@ -288,28 +405,51 @@ export function alignByVadCorrelation(vadEnvelope, frameMs, cues, captureStartVi
   const n = vadEnvelope.length;
   const durationSec = n * dtSec;
 
-  // Check speech signal variance
+  // Presence signal (zero-mean) + speech onset signal (positive derivative, blurred ±1 frame)
   let sumA = 0;
   for (let i = 0; i < n; i++) sumA += Number(vadEnvelope[i]) || 0;
   const meanA = sumA / n;
   let normA2 = 0;
   const zeroMeanA = new Float64Array(n);
+  const onsetA = new Float64Array(n);
   for (let i = 0; i < n; i++) {
-    const d = (Number(vadEnvelope[i]) || 0) - meanA;
+    const val = Number(vadEnvelope[i]) || 0;
+    const prev = i > 0 ? Number(vadEnvelope[i - 1]) || 0 : val;
+    const d = val - meanA;
     zeroMeanA[i] = d;
     normA2 += d * d;
+    onsetA[i] = Math.max(0, val - prev);
   }
   const stdA = Math.sqrt(normA2 / n);
   if (stdA < 0.06) {
-    return { ok: false, reason: '此片段人聲停頓不明顯（靜音或背景音過大），請於對話段落重試' };
+    return { ok: false, reason: '此片段人聲停頓不明顯（靜音或背景音樂過大），請於角色對話段落重試' };
   }
   const normA = Math.sqrt(normA2);
 
-  // Build subtitle speech-presence vector on the same dtSec grid
+  // Smooth onsetA by 3-tap kernel so ±0.1s jitter still correlates sharply
+  const smoothOnsetA = new Float64Array(n);
+  let sumOA = 0;
+  for (let i = 0; i < n; i++) {
+    const p = i > 0 ? onsetA[i - 1] : 0;
+    const nx = i + 1 < n ? onsetA[i + 1] : 0;
+    const v = 0.25 * p + 0.5 * onsetA[i] + 0.25 * nx;
+    smoothOnsetA[i] = v;
+    sumOA += v;
+  }
+  const meanOA = sumOA / n;
+  let normOA2 = 0;
+  for (let i = 0; i < n; i++) {
+    smoothOnsetA[i] -= meanOA;
+    normOA2 += smoothOnsetA[i] * smoothOnsetA[i];
+  }
+  const normOA = Math.sqrt(normOA2);
+
+  // Build subtitle speech-presence vector & cue-onset vector on the same dtSec grid
   const centerCueTime = captureStartVideoTime * currentSyncRate + currentOffsetSec;
   const gridStart = centerCueTime - maxShiftSec;
   const totalGridFrames = Math.ceil((2 * maxShiftSec + durationSec) / dtSec) + 2;
   const subVec = new Float64Array(totalGridFrames);
+  const subOnset = new Float64Array(totalGridFrames);
 
   for (const c of cues) {
     if (c.end < gridStart || c.start > gridStart + totalGridFrames * dtSec) continue;
@@ -317,6 +457,11 @@ export function alignByVadCorrelation(vadEnvelope, frameMs, cues, captureStartVi
     const i1 = Math.min(totalGridFrames - 1, Math.ceil((c.end - gridStart) / dtSec));
     for (let i = i0; i <= i1; i++) {
       subVec[i] = 1;
+    }
+    if (i0 >= 0 && i0 < totalGridFrames) {
+      subOnset[i0] = 1;
+      if (i0 > 0) subOnset[i0 - 1] = Math.max(subOnset[i0 - 1], 0.5);
+      if (i0 + 1 < totalGridFrames) subOnset[i0 + 1] = Math.max(subOnset[i0 + 1], 0.5);
     }
   }
 
@@ -328,38 +473,64 @@ export function alignByVadCorrelation(vadEnvelope, frameMs, cues, captureStartVi
   const scores = new Float64Array(maxLagFrames + 1);
   let bestLag = -1;
   let bestScore = -Infinity;
+  let scoreSum = 0;
+  let scoreSqSum = 0;
+  const useOnset = normOA > 1e-4;
 
   for (let lag = 0; lag <= maxLagFrames; lag++) {
     let sumB = 0;
-    for (let i = 0; i < n; i++) sumB += subVec[lag + i];
+    let sumOB = 0;
+    for (let i = 0; i < n; i++) {
+      sumB += subVec[lag + i];
+      if (useOnset) sumOB += subOnset[lag + i];
+    }
     const meanB = sumB / n;
+    const meanOB = useOnset ? sumOB / n : 0;
+
     let dot = 0;
     let normB2 = 0;
+    let dotO = 0;
+    let normOB2 = 0;
     for (let i = 0; i < n; i++) {
       const db = subVec[lag + i] - meanB;
       dot += zeroMeanA[i] * db;
       normB2 += db * db;
+      if (useOnset) {
+        const dob = subOnset[lag + i] - meanOB;
+        dotO += smoothOnsetA[i] * dob;
+        normOB2 += dob * dob;
+      }
     }
-    const score = normB2 > 1e-6 ? dot / (normA * Math.sqrt(normB2)) : 0;
+    const presScore = normB2 > 1e-6 ? dot / (normA * Math.sqrt(normB2)) : 0;
+    const onsetScore = useOnset && normOB2 > 1e-6 ? dotO / (normOA * Math.sqrt(normOB2)) : 0;
+    const score = useOnset ? presScore * 0.72 + onsetScore * 0.28 : presScore;
+
     scores[lag] = score;
+    scoreSum += score;
+    scoreSqSum += score * score;
     if (score > bestScore) {
       bestScore = score;
       bestLag = lag;
     }
   }
 
-  if (bestLag < 0 || bestScore < 0.18) {
+  const count = maxLagFrames + 1;
+  const meanScore = scoreSum / count;
+  const stdScore = Math.sqrt(Math.max(1e-8, scoreSqSum / count - meanScore * meanScore));
+  const zScore = (bestScore - meanScore) / stdScore;
+
+  if (bestLag < 0 || bestScore < minScore || zScore < minZScore) {
     return {
       ok: false,
-      reason: '本機波形對齊相關性偏低（建議設定免費 Groq API Key 啟用高精度 AI 語音對軸，或於側欄手動點選「對齊此句」）'
+      reason:
+        '本機波形對齊特徵不足（電影背景音或音樂干擾較大）。建議在側欄設定免費 Groq API Key 啟用高精度 AI 詞級自動對軸，或用側欄「對齊」一鍵校準！'
     };
   }
 
-  // Estimate confidence from peak prominence above median correlation
   const sorted = Array.from(scores).sort((a, b) => a - b);
   const median = sorted[Math.floor(sorted.length / 2)] || 0;
   const prominence = Math.max(0, bestScore - median);
-  const confidence = Math.min(0.95, roundTo(bestScore * 0.7 + prominence * 0.5, 2));
+  const confidence = Math.min(0.95, roundTo(bestScore * 0.65 + prominence * 0.55, 2));
 
   const deltaFromCurrent = bestLag * dtSec - maxShiftSec;
   const newOffsetSec = roundTo(currentOffsetSec + deltaFromCurrent, 2);
@@ -370,6 +541,7 @@ export function alignByVadCorrelation(vadEnvelope, frameMs, cues, captureStartVi
     syncRate: currentSyncRate,
     confidence,
     score: roundTo(bestScore, 3),
-    method: 'vad'
+    zScore: roundTo(zScore, 2),
+    method: options.methodTag || 'vad'
   };
 }

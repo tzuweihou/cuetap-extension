@@ -1,6 +1,6 @@
 import { DEFAULT_SETTINGS, LEGACY_STORAGE_KEYS, STORAGE_KEYS } from '../shared/constants.js';
 import { createCard, getCardMastery, reviewCard, sanitizeThumbnail } from '../shared/srs.js';
-import { alignByTranscriptMatch, alignByVadCorrelation } from '../shared/sync-engine.js';
+import { alignByTranscriptMatch, alignByVadCorrelation, buildSpeechEnvelopeFromSegments } from '../shared/sync-engine.js';
 
 const CACHE_KEY = 'cuetap_trans_cache_v1';
 const FURIGANA_CACHE_KEY = 'cuetap_furigana_cache_v1';
@@ -1011,6 +1011,10 @@ function resolveSttProvider(settings) {
   if (settings.aiProvider === 'groq' && settings.groqApiKey) return 'groq';
   if (settings.aiProvider === 'gemini' && settings.geminiApiKey) return 'gemini';
   if (settings.aiProvider === 'openai' && settings.openaiApiKey) return 'openai';
+  // Fall back to any configured AI key even if current chat/lookup mode is 'free'
+  if (settings.groqApiKey) return 'groq';
+  if (settings.geminiApiKey) return 'gemini';
+  if (settings.openaiApiKey) return 'openai';
   return 'vad';
 }
 
@@ -1018,6 +1022,31 @@ function normalizeIsoLang(langHint) {
   const code = String(langHint || '').trim().toLowerCase().split(/[-_]/)[0];
   const valid = new Set(['en', 'ja', 'ko', 'zh', 'es', 'fr', 'de', 'it', 'pt', 'ru', 'th', 'vi']);
   return valid.has(code) ? code : '';
+}
+
+function parseWhisperVerboseResponse(data) {
+  const segments =
+    Array.isArray(data?.segments) && data.segments.length
+      ? data.segments.map((s) => ({
+          start: Number(s.start) || 0,
+          end: Number(s.end) || 0,
+          text: String(s.text || '').trim()
+        }))
+      : data?.text
+      ? [{ start: 0, end: 8, text: String(data.text).trim() }]
+      : [];
+
+  const words = Array.isArray(data?.words)
+    ? data.words
+        .map((w) => ({
+          word: String(w.word || w.text || '').trim(),
+          start: Number(w.start) || 0,
+          end: Number(w.end) || 0
+        }))
+        .filter((w) => w.word)
+    : [];
+
+  return { segments, words, language: String(data?.language || '') };
 }
 
 async function transcribeWithGroqWhisper(audioBase64, mimeType, settings, langHint) {
@@ -1028,6 +1057,8 @@ async function transcribeWithGroqWhisper(audioBase64, mimeType, settings, langHi
   form.append('file', new Blob([bytes], { type: cleanMime }), `clip.${ext}`);
   form.append('model', 'whisper-large-v3-turbo');
   form.append('response_format', 'verbose_json');
+  form.append('timestamp_granularities[]', 'segment');
+  form.append('timestamp_granularities[]', 'word');
   form.append('temperature', '0');
   const iso = normalizeIsoLang(langHint);
   if (iso) form.append('language', iso);
@@ -1040,18 +1071,7 @@ async function transcribeWithGroqWhisper(audioBase64, mimeType, settings, langHi
   if (!resp.ok) {
     throw new Error(`Groq Whisper HTTP ${resp.status}`);
   }
-  const data = await resp.json();
-  if (Array.isArray(data.segments) && data.segments.length) {
-    return data.segments.map((s) => ({
-      start: Number(s.start) || 0,
-      end: Number(s.end) || 0,
-      text: String(s.text || '').trim()
-    }));
-  }
-  if (data.text) {
-    return [{ start: 0, end: 8, text: String(data.text).trim() }];
-  }
-  return [];
+  return parseWhisperVerboseResponse(await resp.json());
 }
 
 async function transcribeWithOpenAiWhisper(audioBase64, mimeType, settings, langHint) {
@@ -1063,6 +1083,8 @@ async function transcribeWithOpenAiWhisper(audioBase64, mimeType, settings, lang
   form.append('file', new Blob([bytes], { type: cleanMime }), `clip.${ext}`);
   form.append('model', 'whisper-1');
   form.append('response_format', 'verbose_json');
+  form.append('timestamp_granularities[]', 'segment');
+  form.append('timestamp_granularities[]', 'word');
   const iso = normalizeIsoLang(langHint);
   if (iso) form.append('language', iso);
 
@@ -1074,18 +1096,7 @@ async function transcribeWithOpenAiWhisper(audioBase64, mimeType, settings, lang
   if (!resp.ok) {
     throw new Error(`OpenAI Whisper HTTP ${resp.status}`);
   }
-  const data = await resp.json();
-  if (Array.isArray(data.segments) && data.segments.length) {
-    return data.segments.map((s) => ({
-      start: Number(s.start) || 0,
-      end: Number(s.end) || 0,
-      text: String(s.text || '').trim()
-    }));
-  }
-  if (data.text) {
-    return [{ start: 0, end: 8, text: String(data.text).trim() }];
-  }
-  return [];
+  return parseWhisperVerboseResponse(await resp.json());
 }
 
 async function transcribeWithGeminiAudio(audioBase64, mimeType, settings, langHint) {
@@ -1093,9 +1104,9 @@ async function transcribeWithGeminiAudio(audioBase64, mimeType, settings, langHi
   const cleanMime = (mimeType || 'audio/webm').split(';')[0];
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(settings.geminiApiKey)}`;
   const langNote = langHint && langHint !== 'auto' ? `Expected spoken language: ${langHint}.` : '';
-  const prompt = `Transcribe the spoken dialogue in this short audio clip with accurate timestamps in seconds relative to clip start (0.0). ${langNote}
+  const prompt = `Transcribe every spoken utterance in this short audio clip with precise timestamps in seconds (to 0.1s) relative to clip start (0.0). IMPORTANT: exclude any leading silence before the first spoken word—start each segment at the exact moment speech begins. ${langNote}
 Return strict JSON only:
-{"segments": [{"start": 0.0, "end": 2.4, "text": "spoken line"}]}
+{"segments": [{"start": 1.4, "end": 3.8, "text": "spoken line"}]}
 Keep the original spoken language. Exclude sound effects or music.`;
 
   const resp = await fetchWithTimeout(url, {
@@ -1123,14 +1134,14 @@ Keep the original spoken language. Exclude sound effects or music.`;
   const data = await resp.json();
   const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
   const parsed = extractJsonObject(text);
-  if (Array.isArray(parsed?.segments)) {
-    return parsed.segments.map((s) => ({
-      start: Number(s.start) || 0,
-      end: Number(s.end) || 0,
-      text: String(s.text || '').trim()
-    }));
-  }
-  return [];
+  const segments = Array.isArray(parsed?.segments)
+    ? parsed.segments.map((s) => ({
+        start: Number(s.start) || 0,
+        end: Number(s.end) || 0,
+        text: String(s.text || '').trim()
+      }))
+    : [];
+  return { segments, words: [], language: '' };
 }
 
 function broadcastAutoSyncStatus(tabId, statusObj) {
@@ -1167,13 +1178,16 @@ async function handleRunAutoSync(message, sender) {
     if (beforeCtx.paused) {
       return { ok: false, error: '請先播放影片（不要暫停），再按自動對軸' };
     }
+    if (beforeCtx.muted || beforeCtx.volume === 0) {
+      return { ok: false, error: '影片目前為靜音狀態，請先開啟音量再按自動對軸' };
+    }
     if (!Array.isArray(beforeCtx.cues) || beforeCtx.cues.length < 2) {
       return { ok: false, error: '目前沒有可用的字幕時間軸可校正（請先載入或開啟字幕）' };
     }
 
     const sttProvider = resolveSttProvider(settings);
     const useAiStt = sttProvider !== 'vad';
-    const durationMs = useAiStt ? 9500 : 12000;
+    const durationMs = useAiStt ? 10500 : 14000;
 
     broadcastAutoSyncStatus(tabId, {
       state: 'capturing',
@@ -1232,59 +1246,100 @@ async function handleRunAutoSync(message, sender) {
       }
     }
 
-    // Verify playback wasn't paused or seeked mid-capture
+    const playbackRate = Number(beforeCtx.playbackRate) || 1;
+
+    // Verify playback wasn't paused or seeked mid-capture (accounting for offscreen startup + encoding time)
     const afterCtx = await sendToVideoFrame(tabId, { type: 'GET_SYNC_CONTEXT' });
     if (afterCtx?.hasVideo) {
       const actualVideoDelta = afterCtx.currentTime - beforeCtx.currentTime;
-      const expectedVideoDelta = ((capture.actualDurationMs || durationMs) / 1000) * (beforeCtx.playbackRate || 1);
+      const wallSpanSec =
+        beforeCtx.wallNow && afterCtx.wallNow && afterCtx.wallNow > beforeCtx.wallNow
+          ? (afterCtx.wallNow - beforeCtx.wallNow) / 1000
+          : (capture.actualDurationMs || durationMs) / 1000;
+      const expectedVideoDelta = wallSpanSec * playbackRate;
       if (actualVideoDelta < 1.5 || Math.abs(actualVideoDelta - expectedVideoDelta) > Math.max(3.5, expectedVideoDelta * 0.45)) {
         return { ok: false, error: '收音期間偵測到跳轉或暫停，請保持正常播放並重試' };
       }
     }
 
+    // CRITICAL: compensate for offscreen/getUserMedia startup latency (often 0.8–2.2s!)
+    const startupDelaySec =
+      capture.startedAt && beforeCtx.wallNow
+        ? Math.max(0, Math.min(8, (capture.startedAt - beforeCtx.wallNow) / 1000))
+        : 0;
+    const exactCaptureStartVideoTime = beforeCtx.currentTime + startupDelaySec * playbackRate;
+    const effectiveFrameMs =
+      Array.isArray(capture.vadEnvelope) && capture.vadEnvelope.length > 1 && capture.actualDurationMs
+        ? capture.actualDurationMs / capture.vadEnvelope.length
+        : capture.frameMs || 100;
+
     broadcastAutoSyncStatus(tabId, { state: 'analyzing', provider: sttProvider });
 
     let result = null;
     let sttError = '';
-    const langHint = settings.sourceLang !== 'auto' ? settings.sourceLang : beforeCtx.lang || 'auto';
-
-    const playbackRate = Number(beforeCtx.playbackRate) || 1;
+    let sttOut = null;
+    // Only pass explicit language hint if user manually picked sourceLang; let Whisper auto-detect otherwise
+    // (prevents hallucinations when watching English audio with Chinese subtitles!)
+    const langHint = settings.sourceLang && settings.sourceLang !== 'auto' ? settings.sourceLang : 'auto';
 
     if (useAiStt && capture.audioBase64) {
       try {
-        let segments = [];
         if (sttProvider === 'groq') {
-          segments = await transcribeWithGroqWhisper(capture.audioBase64, capture.mimeType, settings, langHint);
+          sttOut = await transcribeWithGroqWhisper(capture.audioBase64, capture.mimeType, settings, langHint);
         } else if (sttProvider === 'gemini') {
-          segments = await transcribeWithGeminiAudio(capture.audioBase64, capture.mimeType, settings, langHint);
+          sttOut = await transcribeWithGeminiAudio(capture.audioBase64, capture.mimeType, settings, langHint);
         } else if (sttProvider === 'openai') {
-          segments = await transcribeWithOpenAiWhisper(capture.audioBase64, capture.mimeType, settings, langHint);
+          sttOut = await transcribeWithOpenAiWhisper(capture.audioBase64, capture.mimeType, settings, langHint);
         }
-        if (segments.length) {
-          result = alignByTranscriptMatch(segments, beforeCtx.cues, beforeCtx.currentTime, {
+        if (sttOut && (sttOut.segments.length || sttOut.words.length)) {
+          result = alignByTranscriptMatch(sttOut.segments, beforeCtx.cues, exactCaptureStartVideoTime, {
             maxSearchSec: 240,
             currentOffsetSec: beforeCtx.offsetSec,
             currentSyncRate: beforeCtx.syncRate,
-            playbackRate
+            playbackRate,
+            words: sttOut.words
           });
+
+          // Cross-language fallback: if text didn't match (e.g. English audio + Chinese subtitles),
+          // use Whisper's music-free speech timestamps as a clean AI-VAD rhythm mask!
+          if (!result?.ok) {
+            const clipDurSec = (capture.actualDurationMs || durationMs) / 1000;
+            const aiVadEnv = buildSpeechEnvelopeFromSegments(sttOut.segments, sttOut.words, clipDurSec, 100);
+            if (aiVadEnv.length >= 30) {
+              const aiVadRes = alignByVadCorrelation(aiVadEnv, 100, beforeCtx.cues, exactCaptureStartVideoTime, {
+                maxShiftSec: 60,
+                currentOffsetSec: beforeCtx.offsetSec,
+                currentSyncRate: beforeCtx.syncRate,
+                playbackRate,
+                minScore: 0.28,
+                minZScore: 2.2,
+                methodTag: 'ai-vad'
+              });
+              if (aiVadRes.ok) {
+                result = aiVadRes;
+              }
+            }
+          }
         }
       } catch (err) {
         sttError = err?.message || String(err);
       }
     }
 
-    // Fallback to local offline VAD correlation if AI STT wasn't used or didn't find a match
+    // Fallback to local offline FFT VAD correlation if AI STT wasn't used or didn't find a match
     if (!result?.ok && Array.isArray(capture.vadEnvelope) && capture.vadEnvelope.length >= 25) {
       const vadRes = alignByVadCorrelation(
         capture.vadEnvelope,
-        capture.frameMs || 100,
+        effectiveFrameMs,
         beforeCtx.cues,
-        beforeCtx.currentTime,
+        exactCaptureStartVideoTime,
         {
-          maxShiftSec: 25,
+          maxShiftSec: 60,
           currentOffsetSec: beforeCtx.offsetSec,
           currentSyncRate: beforeCtx.syncRate,
-          playbackRate
+          playbackRate,
+          minScore: 0.30,
+          minZScore: 2.4
         }
       );
       if (vadRes.ok) {
@@ -1295,13 +1350,14 @@ async function handleRunAutoSync(message, sender) {
     }
 
     if (!result?.ok) {
-      const reason = result?.reason || sttError || '無法在目前片段找到足夠語音特徵，請於角色說話時再試一次';
+      const baseReason = result?.reason || '無法在目前片段找到足夠語音特徵，請於角色說話時再試一次';
+      const reason = sttError ? `AI 語音辨識失敗（${sttError}），且${baseReason}` : baseReason;
       return { ok: false, error: reason };
     }
 
-    // Apply corrected offset to the video overlay immediately (may refine 2-point FPS drift)
-    const anchorCueTime = beforeCtx.currentTime * result.syncRate + result.offsetSec;
-    const anchor = { videoTime: beforeCtx.currentTime, cueTime: anchorCueTime };
+    // Apply corrected offset to the video overlay immediately
+    const anchorCueTime = exactCaptureStartVideoTime * result.syncRate + result.offsetSec;
+    const anchor = { videoTime: exactCaptureStartVideoTime, cueTime: anchorCueTime };
     const frameRes = await sendToVideoFrame(tabId, {
       type: 'VIDEO_COMMAND',
       command: 'SET_SYNC_STATE',
@@ -1309,7 +1365,8 @@ async function handleRunAutoSync(message, sender) {
         offsetSec: result.offsetSec,
         syncRate: result.syncRate,
         method: result.method,
-        provider: result.method === 'ai-stt' ? sttProvider : 'vad',
+        wordAnchored: Boolean(result.wordAnchored),
+        provider: result.method === 'ai-stt' || result.method === 'ai-vad' ? sttProvider : 'vad',
         confidence: result.confidence,
         matchedText: result.matchedText || '',
         anchor
@@ -1339,7 +1396,8 @@ async function handleRunAutoSync(message, sender) {
       syncRate: finalRate,
       anchorCount: finalAnchors.length,
       method: result.method,
-      provider: result.method === 'ai-stt' ? sttProvider : 'vad',
+      wordAnchored: Boolean(result.wordAnchored),
+      provider: result.method === 'ai-stt' || result.method === 'ai-vad' ? sttProvider : 'vad',
       confidence: result.confidence,
       matchedText: result.matchedText || ''
     };
