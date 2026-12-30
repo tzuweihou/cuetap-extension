@@ -298,4 +298,10 @@ const syncedSrt = Parser.exportSubtitles(
 );
 assert.ok(syncedSrt.includes('00:00:08,000 --> 00:00:10,000'), 'Exported SRT should apply sync offset');
 
-console.log('✅ All 14 CueTap v1.5.0 verification suites passed!');
+// 14e. Nearest cue lookup for seeking into silent gaps & side panel seek-follow regression guard
+assert.equal(Parser.findNearestCueIndex(vttCues, 3.8, 0, 1), 0, 'Silent gap between cues should resolve to nearest prior cue');
+assert.equal(Parser.findNearestCueIndex(vttCues, 0.2, 0, 1), 0, 'Before first cue should resolve to index 0');
+assert.ok(spCode.includes('refreshActiveTabTranscript') && !spCode.includes("elTranscriptList.addEventListener('scroll'"), 'Side panel must not disable auto-follow via fragile scroll listener');
+assert.ok(overlayCode.includes('REFRESH_ACTIVE_CUE') && overlayCode.includes('findNearestCueIndex'), 'Overlay must emit nearest cue on seek and handle REFRESH_ACTIVE_CUE');
+
+console.log('✅ All 14 CueTap v1.5.1 verification suites passed!');

@@ -938,10 +938,10 @@
     ensureOverlayMounted(video);
     scanVideoTracks(video);
 
-    video.addEventListener('timeupdate', onVideoTimeUpdate);
+    video.addEventListener('timeupdate', () => onVideoTimeUpdate(false));
     video.addEventListener('seeked', () => {
       lastAutoPausedCueIdx = -1;
-      onVideoTimeUpdate();
+      onVideoTimeUpdate(true);
     });
     video.addEventListener('loadedmetadata', () => {
       scanVideoTracks(video);
@@ -979,7 +979,9 @@
     renderCurrentSubtitle(true);
   }
 
-  function onVideoTimeUpdate() {
+  let lastReportedVideoTime = -1;
+
+  function onVideoTimeUpdate(fromSeek = false) {
     if (!activeVideo || !settings.enabled) return;
 
     // Restore normal playback speed after slow replay finishes
@@ -992,10 +994,14 @@
     if (!cues.length) return;
 
     const currentTime = activeVideo.currentTime;
+    const isBigJump = lastReportedVideoTime >= 0 && Math.abs(currentTime - lastReportedVideoTime) >= 4.0;
+    const isSeek = Boolean(fromSeek) || isBigJump;
+    lastReportedVideoTime = currentTime;
+
     const idx = Parser.findActiveCueIndex(cues, currentTime, offsetSec, syncRate);
 
     // Watch Mode: Repeat current cue
-    if (settings.watchMode === 'repeat' && lastCueIndex >= 0 && cues[lastCueIndex]) {
+    if (!isSeek && settings.watchMode === 'repeat' && lastCueIndex >= 0 && cues[lastCueIndex]) {
       const prevCue = cues[lastCueIndex];
       if (videoToCueTime(currentTime) >= prevCue.end - 0.08 && !activeVideo.paused) {
         activeVideo.currentTime = Math.max(0, cueToVideoTime(prevCue.start) + 0.02);
@@ -1005,6 +1011,7 @@
 
     // Watch Mode: Auto-pause at end of each cue
     if (
+      !isSeek &&
       settings.watchMode === 'auto-pause' &&
       lastCueIndex >= 0 &&
       lastCueIndex !== lastAutoPausedCueIdx &&
@@ -1018,15 +1025,19 @@
       }
     }
 
-    if (idx !== lastCueIndex) {
+    if (idx !== lastCueIndex || isSeek) {
       lastCueIndex = idx;
-      if (idx >= 0) {
-        pretranslateWindow(idx);
+      const displayIdx =
+        idx >= 0 ? idx : Parser.findNearestCueIndex(cues, currentTime, offsetSec, syncRate);
+      if (displayIdx >= 0) {
+        pretranslateWindow(displayIdx);
       }
-      renderCurrentSubtitle(false);
+      renderCurrentSubtitle(isSeek);
       sendRuntimeMessage({
         type: 'UPDATE_ACTIVE_CUE',
         activeIndex: idx,
+        displayIndex: displayIdx,
+        isSeek,
         currentTime
       });
     }
@@ -3753,6 +3764,17 @@
         resetSyncState();
         showHudToast('時間軸已重設 0.0s');
         sendResponse({ ok: true, offsetSec: 0, syncRate: 1 });
+      } else if (command === 'REFRESH_ACTIVE_CUE') {
+        const cues = getActiveCues();
+        if (cues.length) {
+          const t = activeVideo.currentTime;
+          const idx = Parser.findActiveCueIndex(cues, t, offsetSec, syncRate);
+          const displayIdx = idx >= 0 ? idx : Parser.findNearestCueIndex(cues, t, offsetSec, syncRate);
+          lastCueIndex = idx;
+          sendResponse({ ok: true, activeIndex: idx, displayIndex: displayIdx, offsetSec, syncRate });
+        } else {
+          sendResponse({ ok: false });
+        }
       } else if (command === 'LOOKUP_GRAMMAR') {
         const text = getCurrentOriginalText();
         if (text) openGrammarPopover(text);

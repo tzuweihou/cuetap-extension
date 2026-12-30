@@ -393,6 +393,25 @@
     return -1;
   }
 
+  function findNearestCueIndex(cues, timeSec, offsetSec = 0, syncRate = 1) {
+    if (!cues || !cues.length) return -1;
+    const rate = Number.isFinite(syncRate) && syncRate > 0 ? syncRate : 1;
+    const t = timeSec * rate + offsetSec;
+    let lo = 0;
+    let hi = cues.length - 1;
+    let ans = 0;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (cues[mid].start <= t) {
+        ans = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return ans;
+  }
+
   function formatSrtTime(sec) {
     const clamped = Math.max(0, sec);
     const h = Math.floor(clamped / 3600);
@@ -512,6 +531,7 @@
     detectFormat,
     isLikelySubtitlePayload,
     findActiveCueIndex,
+    findNearestCueIndex,
     exportSubtitles,
     detectTextLanguage,
     tokenizeText,

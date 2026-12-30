@@ -293,11 +293,24 @@ function setBackToLiveVisible(visible) {
   elBackToLive.classList.toggle('hidden', !(visible && hasActive));
 }
 
-function scrollToActiveCue(behavior = 'smooth') {
+function scrollToActiveCue(behavior = 'smooth', settle = false) {
   const next = elTranscriptList.querySelector(`.cue-item[data-idx="${activeCueIndex}"]`);
   if (!next) return;
-  programmaticScrollUntil = Date.now() + 550;
+  programmaticScrollUntil = Date.now() + 900;
   next.scrollIntoView({ block: 'center', behavior });
+  if (settle || behavior === 'auto') {
+    // Second pass after content-visibility: auto recalculates real heights of scrolled-past rows
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        if (!autoFollow) return;
+        const el = elTranscriptList.querySelector(`.cue-item[data-idx="${activeCueIndex}"]`);
+        if (el) {
+          programmaticScrollUntil = Date.now() + 400;
+          el.scrollIntoView({ block: 'center', behavior: 'auto' });
+        }
+      });
+    });
+  }
 }
 
 function pauseAutoFollowFromUser() {
@@ -309,26 +322,25 @@ function pauseAutoFollowFromUser() {
   }
 }
 
+// Only pause auto-follow on genuine user scroll gestures (never on programmatic jumps or layout shifts)
 elTranscriptList.addEventListener('wheel', pauseAutoFollowFromUser, { passive: true });
 elTranscriptList.addEventListener('touchmove', pauseAutoFollowFromUser, { passive: true });
-elTranscriptList.addEventListener('scroll', () => {
-  if (Date.now() < programmaticScrollUntil) return;
-  if (!transcript?.cues?.length || activeCueIndex < 0 || elTranscriptSearch.value.trim()) return;
-  const activeEl = elTranscriptList.querySelector(`.cue-item[data-idx="${activeCueIndex}"]`);
-  if (!activeEl) return;
-  const listRect = elTranscriptList.getBoundingClientRect();
-  const itemRect = activeEl.getBoundingClientRect();
-  const outOfView = itemRect.bottom < listRect.top + 8 || itemRect.top > listRect.bottom - 8;
-  if (outOfView) {
-    autoFollow = false;
-    setBackToLiveVisible(true);
+elTranscriptList.addEventListener('pointerdown', (e) => {
+  const rect = elTranscriptList.getBoundingClientRect();
+  if (e.clientX >= rect.right - 16) {
+    pauseAutoFollowFromUser();
   }
 }, { passive: true });
+elTranscriptList.addEventListener('keydown', (e) => {
+  if (['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
+    pauseAutoFollowFromUser();
+  }
+});
 
 elBackToLive.addEventListener('click', () => {
   autoFollow = true;
   setBackToLiveVisible(false);
-  scrollToActiveCue('smooth');
+  scrollToActiveCue('auto', true);
 });
 
 elTranscriptList.addEventListener('click', async (e) => {
@@ -413,6 +425,9 @@ function renderTranscript() {
         }
       }
     }
+    if (activeCueIndex >= 0) {
+      highlightActiveCueInTranscript(activeCueIndex, { isSeek: false });
+    }
     return;
   }
 
@@ -472,21 +487,37 @@ function renderTranscript() {
 
   elTranscriptList.appendChild(frag);
   if (autoFollow && !query && activeCueIndex >= 0) {
-    scrollToActiveCue('auto');
+    scrollToActiveCue('auto', true);
   } else {
     setBackToLiveVisible(!autoFollow);
   }
 }
 
-function highlightActiveCueInTranscript(idx) {
-  activeCueIndex = idx;
+function highlightActiveCueInTranscript(idx, options = {}) {
+  const prevIdx = activeCueIndex;
+  const targetIdx = typeof idx === 'number' && idx >= 0
+    ? idx
+    : typeof options.displayIndex === 'number' && options.displayIndex >= 0
+      ? options.displayIndex
+      : -1;
+
+  if (options.isSeek && targetIdx >= 0) {
+    // User explicitly scrubbed/fast-forwarded video: always resume auto-follow immediately
+    autoFollow = true;
+    setBackToLiveVisible(false);
+  }
+
+  if (targetIdx < 0) return;
+  activeCueIndex = targetIdx;
+
   const prev = elTranscriptList.querySelector('.cue-item.active');
   if (prev) prev.classList.remove('active');
-  const next = elTranscriptList.querySelector(`.cue-item[data-idx="${idx}"]`);
+  const next = elTranscriptList.querySelector(`.cue-item[data-idx="${targetIdx}"]`);
   if (next) {
     next.classList.add('active');
     if (autoFollow && !elTranscriptSearch.value.trim()) {
-      scrollToActiveCue('smooth');
+      const isLargeJump = Boolean(options.isSeek) || prevIdx < 0 || Math.abs(targetIdx - prevIdx) >= 6;
+      scrollToActiveCue(isLargeJump ? 'auto' : 'smooth', isLargeJump);
       setBackToLiveVisible(false);
     } else {
       setBackToLiveVisible(true);
@@ -1066,15 +1097,75 @@ elImportBackupInput?.addEventListener('change', async () => {
 
 // --- Live Updates from Service Worker ---
 
+let currentBrowserTabId = null;
+
+async function refreshActiveTabTranscript(forceScroll = false) {
+  try {
+    const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    currentBrowserTabId = activeTab?.id ?? null;
+  } catch {
+    // Ignore
+  }
+  const [transResp, liveResp] = await Promise.all([
+    chrome.runtime.sendMessage({ type: 'GET_ACTIVE_TRANSCRIPT' }).catch(() => null),
+    chrome.runtime.sendMessage({ type: 'CONTROL_ACTIVE_VIDEO', command: 'REFRESH_ACTIVE_CUE' }).catch(() => null)
+  ]);
+
+  if (transResp?.ok && transResp.transcript) {
+    transcript = transResp.transcript;
+    if (typeof transcript.activeIndex === 'number' && transcript.activeIndex >= 0) {
+      activeCueIndex = transcript.activeIndex;
+    }
+  }
+  if (liveResp?.ok) {
+    const liveIdx =
+      typeof liveResp.activeIndex === 'number' && liveResp.activeIndex >= 0
+        ? liveResp.activeIndex
+        : typeof liveResp.displayIndex === 'number'
+          ? liveResp.displayIndex
+          : -1;
+    if (liveIdx >= 0) activeCueIndex = liveIdx;
+    if (typeof liveResp.offsetSec === 'number' || typeof liveResp.syncRate === 'number') {
+      updateSyncBadge(liveResp.offsetSec || 0, liveResp.syncRate || 1);
+    }
+  }
+  if (forceScroll) {
+    autoFollow = true;
+    setBackToLiveVisible(false);
+  }
+  renderTranscript();
+  if (activeCueIndex >= 0 && autoFollow) {
+    highlightActiveCueInTranscript(activeCueIndex, { isSeek: forceScroll });
+  }
+}
+
 chrome.runtime.onMessage.addListener((msg) => {
   if (!msg || !msg.type) return;
   if (msg.type === 'TRANSCRIPT_PUSH' && msg.payload) {
+    if (currentBrowserTabId != null && msg.payload.tabId != null && msg.payload.tabId !== currentBrowserTabId) {
+      return;
+    }
+    const isSameTrack =
+      transcript &&
+      transcript.videoUrl === msg.payload.videoUrl &&
+      transcript.trackLabel === msg.payload.trackLabel;
     transcript = msg.payload;
-    activeCueIndex = msg.payload.activeIndex ?? -1;
+    if (!isSameTrack || (typeof msg.payload.activeIndex === 'number' && msg.payload.activeIndex >= 0)) {
+      activeCueIndex = msg.payload.activeIndex ?? -1;
+    }
     renderTranscript();
   } else if (msg.type === 'ACTIVE_CUE_PUSH') {
-    highlightActiveCueInTranscript(msg.activeIndex);
+    if (currentBrowserTabId != null && msg.tabId != null && msg.tabId !== currentBrowserTabId) {
+      return;
+    }
+    highlightActiveCueInTranscript(msg.activeIndex, {
+      displayIndex: msg.displayIndex,
+      isSeek: Boolean(msg.isSeek)
+    });
   } else if (msg.type === 'SYNC_STATE_UPDATED') {
+    if (currentBrowserTabId != null && msg.tabId != null && msg.tabId !== currentBrowserTabId) {
+      return;
+    }
     updateSyncBadge(msg.offsetSec, msg.syncRate);
   } else if (msg.type === 'AUTO_SYNC_STATUS') {
     if (msg.state === 'capturing') {
@@ -1094,6 +1185,12 @@ chrome.runtime.onMessage.addListener((msg) => {
     switchTab(msg.tab);
   }
 });
+
+if (chrome.tabs && chrome.tabs.onActivated) {
+  chrome.tabs.onActivated.addListener(() => {
+    refreshActiveTabTranscript(true);
+  });
+}
 
 async function loadVocab() {
   const resp = await chrome.runtime.sendMessage({ type: 'GET_VOCAB' });
@@ -1117,10 +1214,9 @@ async function init() {
   applyI18n(document);
   configureChromeAiOption();
   applySupportLinks();
-  const [settingsResp, vocabResp, transResp, tabResp] = await Promise.all([
+  const [settingsResp, vocabResp, tabResp] = await Promise.all([
     chrome.runtime.sendMessage({ type: 'GET_SETTINGS' }),
     chrome.runtime.sendMessage({ type: 'GET_VOCAB' }),
-    chrome.runtime.sendMessage({ type: 'GET_ACTIVE_TRANSCRIPT' }),
     chrome.runtime.sendMessage({ type: 'CONSUME_SIDEPANEL_TAB' })
   ]);
 
@@ -1130,13 +1226,9 @@ async function init() {
   if (vocabResp?.ok && Array.isArray(vocabResp.vocab)) {
     vocabList = vocabResp.vocab;
   }
-  if (transResp?.ok && transResp.transcript) {
-    transcript = transResp.transcript;
-    activeCueIndex = transcript.activeIndex ?? -1;
-  }
 
   syncSettingsForm();
-  renderTranscript();
+  await refreshActiveTabTranscript(true);
   renderVocab();
   renderReview();
 

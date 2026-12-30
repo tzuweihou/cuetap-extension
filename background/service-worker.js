@@ -9,6 +9,7 @@ const SECRET_SETTING_KEYS = new Set(['geminiApiKey', 'groqApiKey', 'openaiApiKey
 const OFFSCREEN_URL = 'offscreen/audio-sync.html';
 
 const activeVideoFrameByTab = new Map();
+const activeCueByTab = new Map();
 const inFlightAutoSyncTabs = new Set();
 
 function buildWordLevels(vocab) {
@@ -1419,11 +1420,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           const tabId = sender?.tab?.id;
           if (tabId != null) {
             if (sender.frameId != null) activeVideoFrameByTab.set(tabId, sender.frameId);
+            const activeIndex = typeof message.activeIndex === 'number' ? message.activeIndex : -1;
+            const displayIndex = typeof message.displayIndex === 'number' ? message.displayIndex : activeIndex;
+            activeCueByTab.set(tabId, { activeIndex, displayIndex, updatedAt: Date.now() });
             chrome.runtime
               .sendMessage({
                 type: 'ACTIVE_CUE_PUSH',
                 tabId,
-                activeIndex: message.activeIndex,
+                activeIndex,
+                displayIndex,
+                isSeek: Boolean(message.isSeek),
                 currentTime: message.currentTime
               })
               .catch(() => {});
@@ -1463,6 +1469,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           } else {
             const res = await chrome.storage.session.get(STORAGE_KEYS.TRANSCRIPT_SESSION);
             transcript = res[STORAGE_KEYS.TRANSCRIPT_SESSION] || null;
+          }
+          if (transcript && transcript.tabId != null) {
+            const live = activeCueByTab.get(transcript.tabId);
+            if (live && live.updatedAt >= (transcript.updatedAt || 0)) {
+              transcript = {
+                ...transcript,
+                activeIndex: live.activeIndex >= 0 ? live.activeIndex : live.displayIndex
+              };
+            }
           }
           sendResponse({ ok: true, transcript });
           return;
