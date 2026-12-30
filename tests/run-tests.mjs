@@ -424,12 +424,12 @@ assert.ok(
   'Overlay must use resolveShortcutCueTarget, Shadow DOM isEditableEvent, IME key mapping, and preserve custom playbackRate'
 );
 
-// 18. v1.5.5 Top-docked toolbar & zero progress-bar blocking invariants
+// 18. v1.5.5+ Top-docked toolbar & zero progress-bar blocking invariants
 assert.ok(
   overlayCode.includes('.lg-top-dock') &&
     overlayCode.includes('.lg-sub-dock') &&
-    overlayCode.includes('bottom: max(64px, var(--lg-bottom, 10%))'),
-  'Toolbar must dock at top-center and subtitles must preserve >=64px bottom clearance above player progress bars'
+    overlayCode.includes('bottom: max(72px, var(--lg-bottom, 10%))'),
+  'Toolbar must dock at top-center and subtitles must preserve >=72px bottom clearance above player progress bars'
 );
 assert.ok(
   /\.lg-toolbar\s*\{\s*pointer-events:\s*none;/.test(overlayCode),
@@ -440,7 +440,47 @@ assert.ok(
   'Moving cursor into the bottom progress-bar zone must auto-hide the toolbar immediately'
 );
 
-console.log('✅ All 18 CueTap v1.5.5 verification suites passed!');
+// 19. v1.5.6 Untranslated-echo detection, script-aware sourceLang fallback & dual-endpoint resilience
+const echoFnCode = swCode.match(/function resolveEffectiveSourceLang[\s\S]*?function isUntranslatedEcho[\s\S]*?\n\}/)?.[0];
+assert.ok(echoFnCode, 'Service worker must define resolveEffectiveSourceLang and isUntranslatedEcho');
+const { resolveEffectiveSourceLang, isUntranslatedEcho } = new Function(
+  `${echoFnCode}; return { resolveEffectiveSourceLang, isUntranslatedEcho };`
+)();
+
+assert.equal(
+  isUntranslatedEcho('And he began to hear the call of the buffalo.', 'And he began to hear the call of the buffalo.', 'zh-TW'),
+  true,
+  'Identical English echo for zh-TW target MUST be flagged as untranslated'
+);
+assert.equal(
+  isUntranslatedEcho('And he began to hear the call of the buffalo.', '他開始聽到野牛的呼喚。', 'zh-TW'),
+  false,
+  'Valid Traditional Chinese translation must NOT be flagged as echo'
+);
+assert.equal(
+  isUntranslatedEcho('他開始聽到野牛的呼喚。', '他開始聽到野牛的呼喚。', 'zh-TW'),
+  false,
+  'Text already in zh-TW should NOT be flagged as untranslated echo'
+);
+assert.equal(
+  resolveEffectiveSourceLang('And he began to hear the call of the buffalo.', 'ja', 'zh-TW'),
+  'auto',
+  'Stale manual ja sourceLang on English text must auto-fallback to auto'
+);
+assert.equal(
+  resolveEffectiveSourceLang('今日はいい天気ですね', 'ja', 'zh-TW'),
+  'ja',
+  'Matching ja sourceLang on Japanese text should be preserved'
+);
+assert.ok(
+  swCode.includes('googleTranslateAltEndpoint') &&
+    swCode.includes('clients5.google.com/translate_a/t') &&
+    swCode.includes('translateSingleResilient'),
+  'Service worker must include dual-endpoint resilient single-line translation fallback'
+);
+
+console.log('✅ All 19 CueTap v1.5.6 verification suites passed!');
+
 
 
 

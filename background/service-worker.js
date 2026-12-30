@@ -89,10 +89,78 @@ async function saveTranslationCache(cache) {
   cachePersistTimer = setTimeout(flushTranslationCacheToStorage, 600);
 }
 
-async function googleTranslateSingle(text, targetLang = 'zh-TW', sourceLang = 'auto') {
-  const sl = sourceLang && sourceLang !== 'auto' ? sourceLang : 'auto';
-  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(targetLang)}&dt=t&dt=bd&q=${encodeURIComponent(text)}`;
-  const resp = await fetch(url);
+function inferExplicitSourceLang(text) {
+  const s = String(text || '');
+  if (/[\u3040-\u30FF]/.test(s)) return 'ja';
+  if (/[\uAC00-\uD7AF]/.test(s)) return 'ko';
+  if (/[\u0400-\u04FF]/.test(s)) return 'ru';
+  if (/[\u0E00-\u0E7F]/.test(s)) return 'th';
+  if (/[\u4E00-\u9FFF]/.test(s) && !/[a-zA-Z]{3,}/.test(s)) return 'zh-CN';
+  if (/[a-zA-Z]{2,}/.test(s)) return 'en';
+  return 'auto';
+}
+
+function resolveEffectiveSourceLang(text, sourceLang = 'auto', targetLang = 'zh-TW') {
+  const sl = String(sourceLang || 'auto').trim();
+  if (!sl || sl === 'auto') return 'auto';
+  const slBase = sl.toLowerCase().split(/[-_]/)[0];
+  const tlBase = String(targetLang || 'zh-TW').toLowerCase().split(/[-_]/)[0];
+  if (slBase === tlBase) return 'auto';
+
+  const s = String(text || '');
+  const hasLatin = /[a-zA-Z]{2,}/.test(s);
+  const hasKana = /[\u3040-\u30FF]/.test(s);
+  const hasHangul = /[\uAC00-\uD7AF]/.test(s);
+  const hasCjk = /[\u4E00-\u9FFF]/.test(s);
+  const hasCyrillic = /[\u0400-\u04FF]/.test(s);
+  const hasThai = /[\u0E00-\u0E7F]/.test(s);
+
+  // Guard against stale manual sourceLang (e.g. left on 'ja' from anime while watching an English movie)
+  if (slBase === 'ja' && !hasKana && !hasCjk && hasLatin) return 'auto';
+  if (slBase === 'ko' && !hasHangul && hasLatin) return 'auto';
+  if (slBase === 'zh' && !hasCjk && hasLatin) return 'auto';
+  if (slBase === 'ru' && !hasCyrillic && hasLatin) return 'auto';
+  if (slBase === 'th' && !hasThai && hasLatin) return 'auto';
+  if ((slBase === 'en' || slBase === 'es' || slBase === 'fr' || slBase === 'de') && !hasLatin && (hasKana || hasHangul || hasCjk)) {
+    return 'auto';
+  }
+  return sl;
+}
+
+function isUntranslatedEcho(orig, translated, targetLang = 'zh-TW') {
+  const norm = (str) => String(str || '').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+  const nOrig = norm(orig);
+  const nTrans = norm(translated);
+  if (!nTrans) return true;
+  if (nOrig.length < 4) return false;
+  if (nOrig !== nTrans) return false;
+
+  const s = String(orig || '');
+  const tlBase = String(targetLang || 'zh-TW').toLowerCase().split(/[-_]/)[0];
+  if (tlBase === 'zh') {
+    if (/[\u4E00-\u9FFF]/.test(s) && !/[a-zA-Z]{3,}/.test(s)) return false;
+    return /[a-zA-Z\u3040-\u30FF\uAC00-\uD7AF\u0400-\u04FF\u0E00-\u0E7F]/.test(s);
+  }
+  if (tlBase === 'ja') {
+    if (/[\u3040-\u30FF\u4E00-\u9FFF]/.test(s) && !/[a-zA-Z]{3,}/.test(s)) return false;
+    return /[a-zA-Z\uAC00-\uD7AF\u0400-\u04FF]/.test(s);
+  }
+  if (tlBase === 'ko') {
+    if (/[\uAC00-\uD7AF]/.test(s) && !/[a-zA-Z]{3,}/.test(s)) return false;
+    return /[a-zA-Z\u3040-\u30FF\u4E00-\u9FFF\u0400-\u04FF]/.test(s);
+  }
+  if (tlBase === 'en') {
+    return /[\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF\u0400-\u04FF\u0E00-\u0E7F]/.test(s);
+  }
+  const words = s.trim().split(/\s+/).filter(Boolean);
+  return words.length >= 3 && s.trim().length >= 14;
+}
+
+async function googleTranslateSingle(text, targetLang = 'zh-TW', sourceLang = 'auto', includeDict = true) {
+  const sl = resolveEffectiveSourceLang(text, sourceLang, targetLang);
+  const dtParams = includeDict ? 'dt=t&dt=bd' : 'dt=t';
+  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(targetLang)}&${dtParams}&q=${encodeURIComponent(text)}`;
+  const resp = await fetchWithTimeout(url, {}, 12000);
   if (!resp.ok) throw new Error(`Translate HTTP ${resp.status}`);
   const data = await resp.json();
   const translated = Array.isArray(data?.[0])
@@ -108,11 +176,66 @@ async function googleTranslateSingle(text, targetLang = 'zh-TW', sourceLang = 'a
   return { translated: translated.trim(), detectedLang, dict };
 }
 
+async function googleTranslateAltEndpoint(text, targetLang = 'zh-TW', sourceLang = 'auto') {
+  const sl = resolveEffectiveSourceLang(text, sourceLang, targetLang);
+  const url = `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(targetLang)}&q=${encodeURIComponent(text)}`;
+  const resp = await fetchWithTimeout(url, {}, 10000);
+  if (!resp.ok) throw new Error(`Alt Translate HTTP ${resp.status}`);
+  const data = await resp.json();
+  let translated = '';
+  if (Array.isArray(data)) {
+    if (typeof data[0] === 'string') {
+      translated = data[0];
+    } else if (Array.isArray(data[0]) && typeof data[0][0] === 'string') {
+      translated = data[0][0];
+    }
+  } else if (Array.isArray(data?.sentences)) {
+    translated = data.sentences.map((s) => s?.trans || '').join('');
+  }
+  return String(translated || '').trim();
+}
+
+async function translateSingleResilient(orig, targetLang = 'zh-TW', sourceLang = 'auto') {
+  const effSl = resolveEffectiveSourceLang(orig, sourceLang, targetLang);
+  const explicitSl = inferExplicitSourceLang(orig);
+
+  try {
+    const res1 = await googleTranslateSingle(orig, targetLang, effSl, false);
+    if (res1.translated && !isUntranslatedEcho(orig, res1.translated, targetLang)) {
+      return res1.translated;
+    }
+  } catch {
+    // Fall through to retry strategies
+  }
+
+  if (explicitSl !== effSl && explicitSl !== 'auto') {
+    try {
+      const res2 = await googleTranslateSingle(orig, targetLang, explicitSl, false);
+      if (res2.translated && !isUntranslatedEcho(orig, res2.translated, targetLang)) {
+        return res2.translated;
+      }
+    } catch {
+      // Fall through to alternate endpoint
+    }
+  }
+
+  try {
+    const alt = await googleTranslateAltEndpoint(orig, targetLang, explicitSl !== 'auto' ? explicitSl : 'auto');
+    if (alt && !isUntranslatedEcho(orig, alt, targetLang)) {
+      return alt;
+    }
+  } catch {
+    // Ignore
+  }
+
+  return '';
+}
+
 async function googleTranslateBatch(texts, targetLang = 'zh-TW', sourceLang = 'auto') {
   const results = {};
   if (!texts.length) return results;
 
-  // Pack lines into chunks of ~1600 chars with a resilient delimiter
+  // Keep chunks compact (~8 lines / 900 chars) so encoded GET URLs never truncate or trip gtx
   const SEP = '\n[[LG_SEP]]\n';
   const chunks = [];
   let current = [];
@@ -121,7 +244,7 @@ async function googleTranslateBatch(texts, targetLang = 'zh-TW', sourceLang = 'a
   for (const t of texts) {
     const clean = String(t || '').trim();
     if (!clean) continue;
-    if (current.length >= 12 || currentLen + clean.length > 1500) {
+    if (current.length >= 8 || currentLen + clean.length > 900) {
       if (current.length) chunks.push(current);
       current = [clean];
       currentLen = clean.length;
@@ -134,42 +257,35 @@ async function googleTranslateBatch(texts, targetLang = 'zh-TW', sourceLang = 'a
 
   for (const chunk of chunks) {
     if (chunk.length === 1) {
-      try {
-        const res = await googleTranslateSingle(chunk[0], targetLang, sourceLang);
-        results[chunk[0]] = res.translated;
-      } catch {
-        results[chunk[0]] = '';
-      }
+      results[chunk[0]] = await translateSingleResilient(chunk[0], targetLang, sourceLang);
       continue;
     }
 
     const joined = chunk.join(SEP);
+    let batchParsed = false;
     try {
-      const res = await googleTranslateSingle(joined, targetLang, sourceLang);
-      const parts = res.translated.split(/\s*\[\[\s*LG_SEP\s*\]\]\s*/i);
+      const res = await googleTranslateSingle(joined, targetLang, sourceLang, false);
+      const parts = res.translated.split(/\s*(?:\[\[|【【)\s*LG_SEP\s*(?:\]\]|】】)\s*/i);
       if (parts.length === chunk.length) {
-        chunk.forEach((orig, i) => {
-          results[orig] = parts[i].trim();
-        });
-      } else {
-        // Fallback per-line if translator altered delimiter count
-        for (const orig of chunk) {
-          try {
-            const single = await googleTranslateSingle(orig, targetLang, sourceLang);
-            results[orig] = single.translated;
-          } catch {
-            results[orig] = '';
+        batchParsed = true;
+        for (let i = 0; i < chunk.length; i++) {
+          const orig = chunk[i];
+          const cand = parts[i].trim();
+          if (cand && !isUntranslatedEcho(orig, cand, targetLang)) {
+            results[orig] = cand;
+          } else {
+            // Re-translate any individual line that Google echoed back untranslated
+            results[orig] = await translateSingleResilient(orig, targetLang, sourceLang);
           }
         }
       }
     } catch {
+      // Fall through to resilient per-line fallback
+    }
+
+    if (!batchParsed) {
       for (const orig of chunk) {
-        try {
-          const single = await googleTranslateSingle(orig, targetLang, sourceLang);
-          results[orig] = single.translated;
-        } catch {
-          results[orig] = '';
-        }
+        results[orig] = await translateSingleResilient(orig, targetLang, sourceLang);
       }
     }
   }
@@ -315,17 +431,26 @@ async function translateBatchWithSettings(texts, settings) {
 
   const output = {};
   const missing = [];
+  let cacheChanged = false;
 
   for (const text of unique) {
-    const key = `${modeTag}|${targetLang}|${text}`;
-    if (cache[key]) {
-      output[text] = cache[key];
+    const key = `${modeTag}|${sourceLang}|${targetLang}|${text}`;
+    const cachedVal = cache[key];
+    if (cachedVal && !isUntranslatedEcho(text, cachedVal, targetLang)) {
+      output[text] = cachedVal;
     } else {
+      if (cachedVal) {
+        delete cache[key];
+        cacheChanged = true;
+      }
       missing.push(text);
     }
   }
 
-  if (!missing.length) return output;
+  if (!missing.length) {
+    if (cacheChanged) await saveTranslationCache(cache);
+    return output;
+  }
 
   let fetched = null;
 
@@ -337,9 +462,22 @@ async function translateBatchWithSettings(texts, settings) {
       const aiRes = await callAIJson(prompt, settings);
       if (aiRes && Array.isArray(aiRes.translations) && aiRes.translations.length === missing.length) {
         fetched = {};
+        const echoedLines = [];
         missing.forEach((orig, i) => {
-          fetched[orig] = String(aiRes.translations[i] || '').trim();
+          const cand = String(aiRes.translations[i] || '').trim();
+          if (cand && !isUntranslatedEcho(orig, cand, targetLang)) {
+            fetched[orig] = cand;
+          } else {
+            echoedLines.push(orig);
+          }
         });
+        // Repair any lines that AI left untranslated using resilient free translation
+        if (echoedLines.length) {
+          const repaired = await googleTranslateBatch(echoedLines, targetLang, sourceLang);
+          for (const orig of echoedLines) {
+            fetched[orig] = repaired[orig] || '';
+          }
+        }
       }
     } catch {
       // Gracefully fall back to free translator
@@ -350,13 +488,14 @@ async function translateBatchWithSettings(texts, settings) {
     fetched = await googleTranslateBatch(missing, targetLang, sourceLang);
   }
 
-  let cacheChanged = false;
   for (const orig of missing) {
     const val = fetched[orig] || '';
-    output[orig] = val;
-    if (val) {
-      cache[`${modeTag}|${targetLang}|${orig}`] = val;
+    if (val && !isUntranslatedEcho(orig, val, targetLang)) {
+      output[orig] = val;
+      cache[`${modeTag}|${sourceLang}|${targetLang}|${orig}`] = val;
       cacheChanged = true;
+    } else {
+      output[orig] = '';
     }
   }
 

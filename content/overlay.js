@@ -439,12 +439,17 @@
 
   // --- Translation Pipeline (Lookahead + Batching) ---
 
+  const transFailState = new Map(); // text -> { count, nextTryAt }
+
   function queueTranslation(texts) {
     if (!settings.enabled || !settings.showTranslation) return;
     let added = false;
+    const now = Date.now();
     for (const raw of texts) {
       const t = String(raw || '').trim();
       if (!t || translationMap.has(t) || inFlightTranslations.has(t)) continue;
+      const fail = transFailState.get(t);
+      if (fail && (fail.count >= 3 || now < fail.nextTryAt)) continue;
       translationQueue.add(t);
       added = true;
     }
@@ -456,7 +461,7 @@
 
   async function flushTranslationQueue() {
     translateFlushTimer = null;
-    const batch = [...translationQueue].slice(0, 20);
+    const batch = [...translationQueue].slice(0, 16);
     if (!batch.length) return;
     for (const t of batch) {
       translationQueue.delete(t);
@@ -472,9 +477,18 @@
       inFlightTranslations.delete(t);
     }
 
+    const now = Date.now();
     if (resp?.ok && resp.translations) {
-      for (const [orig, trans] of Object.entries(resp.translations)) {
-        if (trans) translationMap.set(orig, trans);
+      for (const orig of batch) {
+        const trans = String(resp.translations[orig] || '').trim();
+        if (trans) {
+          translationMap.set(orig, trans);
+          transFailState.delete(orig);
+        } else {
+          const prev = transFailState.get(orig) || { count: 0, nextTryAt: 0 };
+          const count = prev.count + 1;
+          transFailState.set(orig, { count, nextTryAt: now + count * 2500 });
+        }
       }
       if (translationMap.size > 2500) {
         let excess = translationMap.size - 2000;
@@ -483,8 +497,17 @@
           if (--excess <= 0) break;
         }
       }
+      if (transFailState.size > 400) {
+        transFailState.clear();
+      }
       renderCurrentSubtitle(true);
       scheduleTranscriptSync();
+    } else {
+      for (const orig of batch) {
+        const prev = transFailState.get(orig) || { count: 0, nextTryAt: 0 };
+        const count = prev.count + 1;
+        transFailState.set(orig, { count, nextTryAt: now + count * 2500 });
+      }
     }
 
     if (translationQueue.size > 0) {
@@ -1189,7 +1212,7 @@
       .lg-sub-dock {
         position: absolute;
         left: 50%;
-        bottom: max(64px, var(--lg-bottom, 10%));
+        bottom: max(72px, var(--lg-bottom, 10%));
         transform: translateX(-50%);
         display: flex;
         flex-direction: column;
@@ -3976,6 +3999,7 @@
       settings = { ...DEFAULT_SETTINGS, ...message.settings };
       if (targetChanged) {
         translationMap.clear();
+        transFailState.clear();
         glossCache.clear();
         pretranslateWindow(Math.max(0, lastCueIndex));
       }
