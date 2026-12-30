@@ -159,11 +159,17 @@ function isUntranslatedEcho(orig, translated, targetLang = 'zh-TW') {
   return words.length >= 3 && s.trim().length >= 14;
 }
 
+let gtxRateLimitedUntil = 0;
+
 async function googleTranslateSingle(text, targetLang = 'zh-TW', sourceLang = 'auto', includeDict = true) {
   const sl = resolveEffectiveSourceLang(text, sourceLang, targetLang);
   const dtParams = includeDict ? 'dt=t&dt=bd' : 'dt=t';
   const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(targetLang)}&${dtParams}&q=${encodeURIComponent(text)}`;
-  const resp = await fetchWithTimeout(url, {}, 12000);
+  const resp = await fetchWithTimeout(url, {}, 7000);
+  if (resp.status === 429) {
+    gtxRateLimitedUntil = Date.now() + 5 * 60 * 1000;
+    throw new Error('Translate HTTP 429');
+  }
   if (!resp.ok) throw new Error(`Translate HTTP ${resp.status}`);
   const data = await resp.json();
   const translated = Array.isArray(data?.[0])
@@ -182,7 +188,7 @@ async function googleTranslateSingle(text, targetLang = 'zh-TW', sourceLang = 'a
 async function googleTranslateAltEndpoint(text, targetLang = 'zh-TW', sourceLang = 'auto') {
   const sl = resolveEffectiveSourceLang(text, sourceLang, targetLang);
   const url = `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(targetLang)}&q=${encodeURIComponent(text)}`;
-  const resp = await fetchWithTimeout(url, {}, 10000);
+  const resp = await fetchWithTimeout(url, {}, 7000);
   if (!resp.ok) throw new Error(`Alt Translate HTTP ${resp.status}`);
   const data = await resp.json();
   let translated = '';
@@ -198,37 +204,82 @@ async function googleTranslateAltEndpoint(text, targetLang = 'zh-TW', sourceLang
   return String(translated || '').trim();
 }
 
+async function googleTranslateAltBatch(lines, targetLang = 'zh-TW', sourceLang = 'auto') {
+  const results = {};
+  if (!lines.length) return results;
+  const sl = resolveEffectiveSourceLang(lines.join(' '), sourceLang, targetLang);
+  const params = new URLSearchParams();
+  params.set('client', 'dict-chrome-ex');
+  params.set('sl', sl);
+  params.set('tl', targetLang);
+  for (const line of lines) {
+    params.append('q', line);
+  }
+  const url = `https://clients5.google.com/translate_a/t?${params.toString()}`;
+  const resp = await fetchWithTimeout(url, {}, 8000);
+  if (!resp.ok) throw new Error(`Alt Batch HTTP ${resp.status}`);
+  const data = await resp.json();
+  if (!Array.isArray(data) || data.length !== lines.length) {
+    throw new Error('Alt Batch shape mismatch');
+  }
+  for (let i = 0; i < lines.length; i++) {
+    const item = data[i];
+    const trans =
+      typeof item === 'string'
+        ? item
+        : Array.isArray(item) && typeof item[0] === 'string'
+        ? item[0]
+        : '';
+    results[lines[i]] = String(trans || '').trim();
+  }
+  return results;
+}
+
 async function translateSingleResilient(orig, targetLang = 'zh-TW', sourceLang = 'auto') {
+  if (!/\p{L}/u.test(String(orig || ''))) return '';
   const effSl = resolveEffectiveSourceLang(orig, sourceLang, targetLang);
   const explicitSl = inferExplicitSourceLang(orig);
+  const gtxCool = Date.now() < gtxRateLimitedUntil;
 
-  try {
-    const res1 = await googleTranslateSingle(orig, targetLang, effSl, false);
-    if (res1.translated && !isUntranslatedEcho(orig, res1.translated, targetLang)) {
-      return res1.translated;
-    }
-  } catch {
-    // Fall through to retry strategies
-  }
-
-  if (explicitSl !== effSl && explicitSl !== 'auto') {
+  if (!gtxCool) {
     try {
-      const res2 = await googleTranslateSingle(orig, targetLang, explicitSl, false);
-      if (res2.translated && !isUntranslatedEcho(orig, res2.translated, targetLang)) {
-        return res2.translated;
+      const res1 = await googleTranslateSingle(orig, targetLang, effSl, false);
+      if (res1.translated && !isUntranslatedEcho(orig, res1.translated, targetLang)) {
+        return res1.translated;
       }
     } catch {
-      // Fall through to alternate endpoint
+      // Fall through to retry strategies
     }
   }
 
   try {
-    const alt = await googleTranslateAltEndpoint(orig, targetLang, explicitSl !== 'auto' ? explicitSl : 'auto');
+    const alt = await googleTranslateAltEndpoint(orig, targetLang, effSl);
     if (alt && !isUntranslatedEcho(orig, alt, targetLang)) {
       return alt;
     }
   } catch {
-    // Ignore
+    // Fall through to explicit sourceLang retry
+  }
+
+  if (explicitSl !== effSl && explicitSl !== 'auto') {
+    try {
+      const alt2 = await googleTranslateAltEndpoint(orig, targetLang, explicitSl);
+      if (alt2 && !isUntranslatedEcho(orig, alt2, targetLang)) {
+        return alt2;
+      }
+    } catch {
+      // Fall through
+    }
+    if (Date.now() >= gtxRateLimitedUntil) {
+      try {
+        const res2 = await googleTranslateSingle(orig, targetLang, explicitSl, false);
+        if (res2.translated && !isUntranslatedEcho(orig, res2.translated, targetLang)) {
+          return res2.translated;
+        }
+      } catch {
+        // Ignore
+      }
+    }
   }
 
   return '';
@@ -236,18 +287,17 @@ async function translateSingleResilient(orig, targetLang = 'zh-TW', sourceLang =
 
 async function googleTranslateBatch(texts, targetLang = 'zh-TW', sourceLang = 'auto') {
   const results = {};
-  if (!texts.length) return results;
+  const translatable = texts.map((t) => String(t || '').trim()).filter((t) => t && /\p{L}/u.test(t));
+  if (!translatable.length) return results;
 
-  // Keep chunks compact (~8 lines / 900 chars) so encoded GET URLs never truncate or trip gtx
-  const SEP = '\n[[LG_SEP]]\n';
+  // Keep chunks compact (~6 lines / 700 chars) with a pure-symbol separator (no English words like 'SEP')
+  const SEP = '\n‖‖‖\n';
   const chunks = [];
   let current = [];
   let currentLen = 0;
 
-  for (const t of texts) {
-    const clean = String(t || '').trim();
-    if (!clean) continue;
-    if (current.length >= 8 || currentLen + clean.length > 900) {
+  for (const clean of translatable) {
+    if (current.length >= 6 || currentLen + clean.length > 700) {
       if (current.length) chunks.push(current);
       current = [clean];
       currentLen = clean.length;
@@ -264,31 +314,70 @@ async function googleTranslateBatch(texts, targetLang = 'zh-TW', sourceLang = 'a
       continue;
     }
 
-    const joined = chunk.join(SEP);
     let batchParsed = false;
+
+    // Native multi-q batch via clients5 (zero delimiter corruption, immune to gtx 429)
     try {
-      const res = await googleTranslateSingle(joined, targetLang, sourceLang, false);
-      const parts = res.translated.split(/\s*(?:\[\[|【【)\s*LG_SEP\s*(?:\]\]|】】)\s*/i);
-      if (parts.length === chunk.length) {
-        batchParsed = true;
-        for (let i = 0; i < chunk.length; i++) {
-          const orig = chunk[i];
-          const cand = parts[i].trim();
-          if (cand && !isUntranslatedEcho(orig, cand, targetLang)) {
-            results[orig] = cand;
-          } else {
-            // Re-translate any individual line that Google echoed back untranslated
-            results[orig] = await translateSingleResilient(orig, targetLang, sourceLang);
-          }
+      const altMap = await googleTranslateAltBatch(chunk, targetLang, sourceLang);
+      batchParsed = true;
+      const toRepair = [];
+      for (const orig of chunk) {
+        const cand = altMap[orig] || '';
+        if (cand && !isUntranslatedEcho(orig, cand, targetLang)) {
+          results[orig] = cand;
+        } else {
+          toRepair.push(orig);
         }
       }
+      if (toRepair.length) {
+        await Promise.all(
+          toRepair.map(async (orig) => {
+            results[orig] = await translateSingleResilient(orig, targetLang, sourceLang);
+          })
+        );
+      }
     } catch {
-      // Fall through to resilient per-line fallback
+      // Fall back to gtx batch with pure-symbol delimiter
+    }
+
+    if (!batchParsed && Date.now() >= gtxRateLimitedUntil) {
+      const joined = chunk.join(SEP);
+      try {
+        const res = await googleTranslateSingle(joined, targetLang, sourceLang, false);
+        const parts = res.translated.split(/\s*‖{2,}\s*/);
+        if (parts.length === chunk.length) {
+          batchParsed = true;
+          const toRepair = [];
+          for (let i = 0; i < chunk.length; i++) {
+            const orig = chunk[i];
+            const cand = parts[i].trim();
+            if (cand && !isUntranslatedEcho(orig, cand, targetLang)) {
+              results[orig] = cand;
+            } else {
+              toRepair.push(orig);
+            }
+          }
+          if (toRepair.length) {
+            await Promise.all(
+              toRepair.map(async (orig) => {
+                results[orig] = await translateSingleResilient(orig, targetLang, sourceLang);
+              })
+            );
+          }
+        }
+      } catch {
+        // Fall through to bounded-parallel per-line fallback
+      }
     }
 
     if (!batchParsed) {
-      for (const orig of chunk) {
-        results[orig] = await translateSingleResilient(orig, targetLang, sourceLang);
+      for (let i = 0; i < chunk.length; i += 3) {
+        const slice = chunk.slice(i, i + 3);
+        await Promise.all(
+          slice.map(async (orig) => {
+            results[orig] = await translateSingleResilient(orig, targetLang, sourceLang);
+          })
+        );
       }
     }
   }
@@ -1094,54 +1183,65 @@ function parseWhisperVerboseResponse(data) {
   return { segments, words, language: String(data?.language || '') };
 }
 
-async function transcribeWithGroqWhisper(audioBase64, mimeType, settings, langHint) {
+async function postWhisperTranscription(endpoint, apiKey, model, audioBase64, mimeType, langHint, withWordGranularity = true, timeoutMs = 22000) {
   const cleanMime = (mimeType || 'audio/webm').split(';')[0];
   const ext = cleanMime.includes('ogg') ? 'ogg' : 'webm';
   const bytes = base64ToUint8Array(audioBase64);
   const form = new FormData();
   form.append('file', new Blob([bytes], { type: cleanMime }), `clip.${ext}`);
-  form.append('model', 'whisper-large-v3-turbo');
+  form.append('model', model);
   form.append('response_format', 'verbose_json');
-  form.append('timestamp_granularities[]', 'segment');
-  form.append('timestamp_granularities[]', 'word');
+  if (withWordGranularity) {
+    form.append('timestamp_granularities[]', 'segment');
+    form.append('timestamp_granularities[]', 'word');
+  }
   form.append('temperature', '0');
   const iso = normalizeIsoLang(langHint);
   if (iso) form.append('language', iso);
 
-  const resp = await fetchWithTimeout('https://api.groq.com/openai/v1/audio/transcriptions', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${settings.groqApiKey}` },
-    body: form
-  }, 22000);
+  const resp = await fetchWithTimeout(
+    endpoint,
+    {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}` },
+      body: form
+    },
+    timeoutMs
+  );
+  if (resp.status === 400 && withWordGranularity) {
+    return postWhisperTranscription(endpoint, apiKey, model, audioBase64, mimeType, langHint, false, timeoutMs);
+  }
   if (!resp.ok) {
-    throw new Error(`Groq Whisper HTTP ${resp.status}`);
+    throw new Error(`Whisper HTTP ${resp.status}`);
   }
   return parseWhisperVerboseResponse(await resp.json());
 }
 
+async function transcribeWithGroqWhisper(audioBase64, mimeType, settings, langHint) {
+  return postWhisperTranscription(
+    'https://api.groq.com/openai/v1/audio/transcriptions',
+    settings.groqApiKey,
+    'whisper-large-v3-turbo',
+    audioBase64,
+    mimeType,
+    langHint,
+    true,
+    22000
+  );
+}
+
 async function transcribeWithOpenAiWhisper(audioBase64, mimeType, settings, langHint) {
   const base = (settings.openaiBaseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '');
-  const cleanMime = (mimeType || 'audio/webm').split(';')[0];
-  const ext = cleanMime.includes('ogg') ? 'ogg' : 'webm';
-  const bytes = base64ToUint8Array(audioBase64);
-  const form = new FormData();
-  form.append('file', new Blob([bytes], { type: cleanMime }), `clip.${ext}`);
-  form.append('model', 'whisper-1');
-  form.append('response_format', 'verbose_json');
-  form.append('timestamp_granularities[]', 'segment');
-  form.append('timestamp_granularities[]', 'word');
-  const iso = normalizeIsoLang(langHint);
-  if (iso) form.append('language', iso);
-
-  const resp = await fetchWithTimeout(`${base}/audio/transcriptions`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${settings.openaiApiKey}` },
-    body: form
-  }, 25000);
-  if (!resp.ok) {
-    throw new Error(`OpenAI Whisper HTTP ${resp.status}`);
-  }
-  return parseWhisperVerboseResponse(await resp.json());
+  return postWhisperTranscription(
+    `${base}/audio/transcriptions`,
+    settings.openaiApiKey,
+    'whisper-1',
+    audioBase64,
+    mimeType,
+    langHint,
+    true,
+    25000
+  );
 }
 
 async function transcribeWithGeminiAudio(audioBase64, mimeType, settings, langHint) {

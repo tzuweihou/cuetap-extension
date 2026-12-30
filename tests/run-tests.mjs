@@ -604,7 +604,89 @@ assert.ok(
   'Popup must check active tab video status via Service Worker GET_ACTIVE_FRAME_STATUS'
 );
 
-console.log('✅ All 22 CueTap v1.6.1 verification suites passed!');
+// 23. v1.6.2 Urgent 1-line translation express lane, 429 failover, c1+c2 silent-gap anchoring & full-track Auto-Sync
+// 23a. 2-cue merged candidate with a 3.5s silent gap between c1 and c2 must anchor accurately even when spoken words start in c2
+const gapCues = [
+  { start: 100.0, end: 101.8, text: 'Wait a minute.' },
+  // 3.5s silent pause between 101.8 and 105.3
+  { start: 105.3, end: 109.1, text: 'Life can be busy when everyone is rushing around.' },
+  { start: 112.0, end: 114.5, text: 'Let us take a deep breath together.' }
+];
+const gapSyncRes = alignByTranscriptMatch(
+  [{ start: 0.0, end: 4.8, text: 'Wait a minute. Life can be busy when everyone is rushing around.' }],
+  gapCues,
+  100.0, // spoken "Wait" at 100.0 -> cue c1 starts at 100.0; spoken "Life" at 102.0 -> cue c2 starts at 105.3
+  {
+    words: [
+      { word: 'Life', start: 2.0, end: 2.3 },
+      { word: 'can', start: 2.3, end: 2.5 },
+      { word: 'be', start: 2.5, end: 2.7 },
+      { word: 'busy', start: 2.7, end: 3.1 },
+      { word: 'when', start: 3.1, end: 3.3 },
+      { word: 'everyone', start: 3.3, end: 3.8 },
+      { word: 'is', start: 3.8, end: 4.0 },
+      { word: 'rushing', start: 4.0, end: 4.4 },
+      { word: 'around', start: 4.4, end: 4.8 }
+    ]
+  }
+);
+assert.equal(gapSyncRes.ok, true, 'Merged c1+c2 gap sync should succeed');
+assert.ok(
+  Math.abs(gapSyncRes.offsetSec - 3.3) <= 0.35,
+  `Expected c2-anchored offset ~3.3s (not gap-interpolated), got ${gapSyncRes.offsetSec}`
+);
+
+// 23b. Full-track fallback search recovers a +420s (7-minute) offset beyond the local ±240s window
+const farCues = [
+  { start: 50.0, end: 53.0, text: 'Opening credits roll silently over the snow.' },
+  { start: 520.0, end: 524.5, text: 'Welcome to the grand Biltmore Christmas celebration tonight.' },
+  { start: 525.0, end: 528.0, text: 'The decorations look absolutely magical.' }
+];
+const farSyncRes = alignByTranscriptMatch(
+  [{ start: 0.0, end: 4.4, text: 'Welcome to the grand Biltmore Christmas celebration tonight.' }],
+  farCues,
+  99.0, // spoken "Welcome" at videoTime 100.0 -> cue starts at 520.0 -> offset = +420.0s
+  {
+    words: [
+      { word: 'Welcome', start: 1.0, end: 1.4 },
+      { word: 'to', start: 1.4, end: 1.6 },
+      { word: 'the', start: 1.6, end: 1.8 },
+      { word: 'grand', start: 1.8, end: 2.2 },
+      { word: 'Biltmore', start: 2.2, end: 2.7 },
+      { word: 'Christmas', start: 2.7, end: 3.2 },
+      { word: 'celebration', start: 3.2, end: 3.9 },
+      { word: 'tonight', start: 3.9, end: 4.4 }
+    ]
+  }
+);
+assert.equal(farSyncRes.ok, true, 'Full-track fallback search must recover a +420s offset');
+assert.ok(
+  Math.abs(farSyncRes.offsetSec - 420.0) <= 0.35,
+  `Expected full-track offset ~420.0s, got ${farSyncRes.offsetSec}`
+);
+
+// 23c. Code contracts for urgent 1-line translation lane, clients5 batching, 429 cooldown, Whisper 400 fallback & diagnostics
+assert.ok(
+  overlayCode.includes('async function translateUrgentLine(rawText)') &&
+    overlayCode.includes('function scheduleUrgentRetry(t, delayMs)') &&
+    overlayCode.includes('let lookaheadInFlight = false;') &&
+    overlayCode.includes('pretranslateWindow(displayIdx, isSeek)'),
+  'Overlay must implement urgent 1-line translation lane, retry timer, single-flight lookahead, and seek debouncing'
+);
+assert.ok(
+  swCode.includes('async function googleTranslateAltBatch(') &&
+    swCode.includes('gtxRateLimitedUntil') &&
+    swCode.includes('async function postWhisperTranscription(') &&
+    !swCode.includes('[[LG_SEP]]'),
+  'Service worker must use clients5 multi-q batching, gtx 429 cooldown, Whisper HTTP 400 retry, and avoid [[LG_SEP]]'
+);
+const sidepanelCode = fs.readFileSync(path.join(ROOT, 'sidepanel/sidepanel.js'), 'utf8');
+assert.ok(
+  popupCode.includes('matchedText') && sidepanelCode.includes('matchedText'),
+  'Popup and Side Panel must surface Auto-Sync provider and matchedText diagnostics'
+);
+
+console.log('✅ All 23 CueTap v1.6.2 verification suites passed!');
 
 
 

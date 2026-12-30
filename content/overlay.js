@@ -442,50 +442,26 @@
     }
   }
 
-  // --- Translation Pipeline (Lookahead + Batching) ---
+  // --- Translation Pipeline (Urgent 1-Line Express Lane + Single-Flight Lookahead) ---
 
   const transFailState = new Map(); // text -> { count, nextTryAt }
+  const urgentInFlight = new Set();
+  let lookaheadInFlight = false;
+  let seekPretranslateTimer = null;
+  let urgentRetryTimer = null;
 
   function needsTranslation(text) {
     return /\p{L}/u.test(String(text || ''));
   }
 
-  function queueTranslation(texts) {
-    if (!settings.enabled || !settings.showTranslation) return;
-    let added = false;
-    const now = Date.now();
-    for (const raw of texts) {
-      const t = String(raw || '').trim();
-      if (!t || !needsTranslation(t) || translationMap.has(t) || inFlightTranslations.has(t)) continue;
-      const fail = transFailState.get(t);
-      if (fail && (fail.count >= 3 || now < fail.nextTryAt)) continue;
-      translationQueue.add(t);
-      added = true;
-    }
-    if (!added) return;
-    if (!translateFlushTimer) {
-      translateFlushTimer = setTimeout(flushTranslationQueue, 80);
-    }
+  function sendTranslateBatchWithTimeout(texts, timeoutMs = 6500) {
+    return Promise.race([
+      sendRuntimeMessage({ type: 'TRANSLATE_BATCH', texts }),
+      new Promise((resolve) => setTimeout(() => resolve(null), timeoutMs))
+    ]);
   }
 
-  async function flushTranslationQueue() {
-    translateFlushTimer = null;
-    const batch = [...translationQueue].slice(0, 16);
-    if (!batch.length) return;
-    for (const t of batch) {
-      translationQueue.delete(t);
-      inFlightTranslations.add(t);
-    }
-
-    const resp = await sendRuntimeMessage({
-      type: 'TRANSLATE_BATCH',
-      texts: batch
-    });
-
-    for (const t of batch) {
-      inFlightTranslations.delete(t);
-    }
-
+  function applyTranslationResults(batch, resp) {
     const now = Date.now();
     if (resp?.ok && resp.translations) {
       for (const orig of batch) {
@@ -496,7 +472,7 @@
         } else {
           const prev = transFailState.get(orig) || { count: 0, nextTryAt: 0 };
           const count = prev.count + 1;
-          transFailState.set(orig, { count, nextTryAt: now + count * 2500 });
+          transFailState.set(orig, { count, nextTryAt: now + count * 1800 });
         }
       }
       if (translationMap.size > 2500) {
@@ -515,21 +491,113 @@
       for (const orig of batch) {
         const prev = transFailState.get(orig) || { count: 0, nextTryAt: 0 };
         const count = prev.count + 1;
-        transFailState.set(orig, { count, nextTryAt: now + count * 2500 });
+        transFailState.set(orig, { count, nextTryAt: now + count * 1800 });
       }
       renderCurrentSubtitle(true);
     }
+  }
 
-    if (translationQueue.size > 0) {
-      translateFlushTimer = setTimeout(flushTranslationQueue, 120);
+  function scheduleUrgentRetry(t, delayMs) {
+    clearTimeout(urgentRetryTimer);
+    urgentRetryTimer = setTimeout(() => {
+      urgentRetryTimer = null;
+      if (!translationMap.has(t) && getCurrentOriginalText() === t) {
+        translateUrgentLine(t);
+      }
+    }, Math.max(150, Math.min(delayMs, 6000)));
+  }
+
+  // Express lane for the currently displayed subtitle line: never waits behind lookahead batches
+  async function translateUrgentLine(rawText) {
+    if (!settings.enabled || !settings.showTranslation) return;
+    const t = String(rawText || '').trim();
+    if (!t || !needsTranslation(t) || translationMap.has(t) || urgentInFlight.has(t)) return;
+    const fail = transFailState.get(t);
+    if (fail) {
+      if (fail.count >= 3) return;
+      const waitMs = fail.nextTryAt - Date.now();
+      if (waitMs > 0) {
+        scheduleUrgentRetry(t, waitMs + 80);
+        return;
+      }
+    }
+
+    translationQueue.delete(t);
+    urgentInFlight.add(t);
+    try {
+      const resp = await sendTranslateBatchWithTimeout([t], 6500);
+      applyTranslationResults([t], resp);
+      if (!translationMap.has(t)) {
+        const nextFail = transFailState.get(t);
+        if (nextFail && nextFail.count < 3 && getCurrentOriginalText() === t) {
+          scheduleUrgentRetry(t, Math.max(400, nextFail.nextTryAt - Date.now() + 80));
+        }
+      }
+    } finally {
+      urgentInFlight.delete(t);
     }
   }
 
-  function pretranslateWindow(centerIndex) {
+  function queueTranslation(texts) {
+    if (!settings.enabled || !settings.showTranslation) return;
+    let added = false;
+    const now = Date.now();
+    for (const raw of texts) {
+      const t = String(raw || '').trim();
+      if (!t || !needsTranslation(t) || translationMap.has(t) || inFlightTranslations.has(t) || urgentInFlight.has(t)) {
+        continue;
+      }
+      const fail = transFailState.get(t);
+      if (fail && (fail.count >= 3 || now < fail.nextTryAt)) continue;
+      translationQueue.add(t);
+      added = true;
+    }
+    if (!added) return;
+    if (!translateFlushTimer && !lookaheadInFlight) {
+      translateFlushTimer = setTimeout(flushTranslationQueue, 90);
+    }
+  }
+
+  async function flushTranslationQueue() {
+    translateFlushTimer = null;
+    if (lookaheadInFlight) return;
+    const batch = [...translationQueue].slice(0, 6);
+    if (!batch.length) return;
+    lookaheadInFlight = true;
+    for (const t of batch) {
+      translationQueue.delete(t);
+      inFlightTranslations.add(t);
+    }
+
+    try {
+      const resp = await sendTranslateBatchWithTimeout(batch, 8500);
+      applyTranslationResults(batch, resp);
+    } finally {
+      for (const t of batch) {
+        inFlightTranslations.delete(t);
+      }
+      lookaheadInFlight = false;
+      if (translationQueue.size > 0 && !translateFlushTimer) {
+        translateFlushTimer = setTimeout(flushTranslationQueue, 160);
+      }
+    }
+  }
+
+  function pretranslateWindow(centerIndex, fromSeek = false) {
     const cues = getActiveCues();
     if (!cues.length || !settings.showTranslation) return;
-    const start = Math.max(0, centerIndex - 2);
-    const end = Math.min(cues.length - 1, centerIndex + 14);
+    if (fromSeek) {
+      // Drop stale pre-seek lines immediately so scrubbing never piles up old requests or triggers HTTP 429
+      translationQueue.clear();
+      clearTimeout(seekPretranslateTimer);
+      seekPretranslateTimer = setTimeout(() => {
+        seekPretranslateTimer = null;
+        pretranslateWindow(centerIndex, false);
+      }, 320);
+      return;
+    }
+    const start = Math.max(0, centerIndex - 1);
+    const end = Math.min(cues.length - 1, centerIndex + 8);
     const slice = [];
     for (let i = start; i <= end; i++) {
       slice.push(cues[i].text);
@@ -552,6 +620,11 @@
     lastAutoPausedCueIdx = -1;
     lastReportedVideoTime = -1;
     lastShortcutJump = null;
+    translationQueue.clear();
+    clearTimeout(seekPretranslateTimer);
+    seekPretranslateTimer = null;
+    clearTimeout(urgentRetryTimer);
+    urgentRetryTimer = null;
     if (slowReplayTargetEnd != null && activeVideo) {
       activeVideo.playbackRate = normalPlaybackRateBeforeSlow || 1;
     }
@@ -898,7 +971,7 @@
           .join(' ');
         if (liveText && liveText !== domFallbackText) {
           domFallbackText = liveText;
-          queueTranslation([liveText]);
+          translateUrgentLine(liveText);
           renderCurrentSubtitle(true);
         }
       }
@@ -946,7 +1019,7 @@
       if (combined !== domFallbackText) {
         domFallbackText = combined;
         if (combined) {
-          queueTranslation([combined]);
+          translateUrgentLine(combined);
         }
         syncNativeSubtitleVisibility();
         renderCurrentSubtitle(true);
@@ -1226,7 +1299,7 @@
       const displayIdx =
         idx >= 0 ? idx : Parser.findNearestCueIndex(cues, currentTime, offsetSec, syncRate);
       if (displayIdx >= 0) {
-        pretranslateWindow(displayIdx);
+        pretranslateWindow(displayIdx, isSeek);
       }
       renderCurrentSubtitle(isSeek);
       sendRuntimeMessage({
@@ -3488,7 +3561,7 @@
           ui.transLine.textContent = nextTrans;
         }
         if (!trans && !exhausted) {
-          queueTranslation([origText]);
+          translateUrgentLine(origText);
         }
       }
     }
@@ -3952,7 +4025,8 @@
     lastCueIndex = index;
     lastShortcutJump = { index, targetVideoTime, at: Date.now() };
     activeVideo.currentTime = targetVideoTime;
-    pretranslateWindow(index);
+    translateUrgentLine(cue.text);
+    pretranslateWindow(index, true);
     renderCurrentSubtitle(true);
     if (activeVideo.paused) {
       activeVideo.play().catch(() => {});
@@ -4122,6 +4196,12 @@
       if (targetChanged) {
         translationMap.clear();
         transFailState.clear();
+        translationQueue.clear();
+        urgentInFlight.clear();
+        clearTimeout(seekPretranslateTimer);
+        seekPretranslateTimer = null;
+        clearTimeout(urgentRetryTimer);
+        urgentRetryTimer = null;
         glossCache.clear();
         pretranslateWindow(Math.max(0, lastCueIndex));
       }

@@ -131,6 +131,7 @@ AI 語境翻譯與整句文法解析 — 開箱即享免費雙語翻譯與基礎
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
+| 1.6.2 | 2026-12-30 | 根治「拖曳進度條後卡在翻譯中…」並強化自動對軸與診斷回饋：1. 新增單句即時翻譯快車道（`translateUrgentLine`）＋自動重試計時器，拉進度立即優先翻譯當前畫面台詞並清空過期預翻佇列＋320ms 防抖＋單飛併發鎖；2. 批次免費翻譯改以 `clients5.google.com` 原生多 `q=` 陣列為主力（零分隔符污染、不受 `gtx` 429 影響）、將分隔符換成純符號 `\n‖‖‖\n` 並於 429 自動冷卻 5 分鐘；3. 修正 `c1+c2` 跨靜音合併句時間錨定誤差、於本地視窗弱相關時自動啟動全片回退搜尋、Whisper HTTP 400 自動降級重試，並在 Popup／側欄直接顯示實際對軸引擎（Groq／Gemini／OpenAI／本機）與聽到的片段 | Draft |
 | 1.6.1 | 2026-12-30 | 修復兩項實測關鍵問題：1. 修復純符號／音符字幕（如 `♪ ♪`、`...`、`?!`）及重試耗盡時卡在「翻譯中…」的問題（無文字字幕直接略過翻譯並隱藏空白譯文行，修正 `isUntranslatedEcho` 誤判純符號）；2. 修復跨網域 iframe 影片站（WMOVIES / VidSrc / 1TapTV 等）在 Popup 顯示「尚未偵測到影片播放器」與按自動對軸找不到播放器的問題（新增 `REGISTER_VIDEO_FRAME`、`storage.session` 記憶與 `PING_VIDEO_FRAME` 主動跨層探測） | Draft |
 | 1.6.0 | 2026-12-30 | 自動對軸精準度全面大升級（修復 7 項系統性偏差與誤判）：1. 精準補償 Offscreen / `getUserMedia` 啟動延遲（消除固定 1.0–2.5 秒偏移）與背景計時器抖動；2. Groq／OpenAI Whisper 啟用詞級時間戳（`timestamp_granularities[]=word`）消除開頭靜音偏差與句中起錄錯位；3. 新增跨語言 AI 語音節奏對軸（`ai-vad`，英文配音＋中文字幕也能忽略配樂爆炸精準對軸）；4. 本機 VAD 升級為 FFT 語音頻帶純度加權＋起始邊緣雙重互相關＋z-score 峰度驗證並擴充搜尋至 ±60 秒，杜絕背景噪音亂跳；5. 防止連按自動對軸誤觸假 FPS 漂移；6. 自動善用已填入的任一 AI 金鑰並直接回報靜音或 API 錯誤 | Draft |
 | 1.5.7 | 2026-12-30 | 修復 VidSrc（`vidy.st`／WMOVIES 等現代分層播放器）顯示異常：重構 `findPlayerContainer` 跳脫內層 `z-index: 0` 影片圖層陷阱，正確掛載至外層完整播放器容器（如 `.vidy-container`／`#vidy-player-wrapper`）並防呆禁止掛載進 `<video>` 本身；新增 `.vidy-captions`／`.vidy-cue` 原生字幕辨識與隱藏、保護播放器按鈕與選單不被誤藏、擴充 OpenSubtitles／Wyzie 字幕攔截，並將字幕安全底距調至 `max(78px, 11%)` | Draft |

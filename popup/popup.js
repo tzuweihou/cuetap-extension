@@ -301,15 +301,22 @@ async function init() {
       });
       if (resp?.ok) {
         const sign = resp.offsetSec >= 0 ? '+' : '';
+        const providerName =
+          resp.provider === 'groq'
+            ? 'Groq'
+            : resp.provider === 'gemini'
+            ? 'Gemini'
+            : resp.provider === 'openai'
+            ? 'OpenAI'
+            : '本機';
         const modeTag =
           resp.method === 'ai-stt'
-            ? resp.wordAnchored
-              ? 'AI 詞級'
-              : 'AI 語音'
+            ? `${providerName}${resp.wordAnchored ? '詞級' : '語音'}`
             : resp.method === 'ai-vad'
-            ? 'AI 語音節奏'
+            ? `${providerName}節奏`
             : '本機波形';
-        showSyncFeedback(`已自動矯正 ${sign}${resp.offsetSec.toFixed(1)}s（${modeTag}）✓`, 'ok');
+        const sample = resp.matchedText ? ` · "${resp.matchedText.slice(0, 18)}…"` : '';
+        showSyncFeedback(`已矯正 ${sign}${resp.offsetSec.toFixed(1)}s（${modeTag}${sample}）✓`, 'ok');
       } else {
         showSyncFeedback(resp?.error || '自動對軸失敗，請改用側欄「對齊此句」', 'err');
       }

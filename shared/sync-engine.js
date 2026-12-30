@@ -249,25 +249,35 @@ export function alignByTranscriptMatch(segments, cues, captureStartVideoTime, op
   const centerCueTime = captureStartVideoTime * currentSyncRate + currentOffsetSec;
 
   const estimateMatchedCueTime = (seg, cand) => {
+    const firstIdx = cand.tokens.indexOf(seg.tokens[0]);
+    // For 2-cue merged candidates, never linearly interpolate across the silent gap between c1 and c2!
+    if (cand.splitIdx != null && firstIdx >= cand.splitIdx && cand.c2Start != null) {
+      const c2Len = Math.max(1, cand.tokens.length - cand.splitIdx);
+      const localIdx = firstIdx - cand.splitIdx;
+      if (localIdx === 0) return cand.c2Start;
+      const frac = Math.min(0.85, localIdx / c2Len);
+      return cand.c2Start + frac * Math.max(0.4, cand.end - cand.c2Start);
+    }
+
     // If segment starts right at 0.0s (recording likely cut mid-sentence) and matches the tail of a longer cue,
     // anchor on the matched opening token position or cue end instead of blindly assuming cand.start.
     if (seg.start < 0.25 && cand.tokens.length >= seg.tokens.length + 2) {
-      const firstIdx = cand.tokens.indexOf(seg.tokens[0]);
       if (firstIdx > 0) {
-        const frac = Math.min(0.85, firstIdx / cand.tokens.length);
-        return cand.start + frac * Math.max(0.5, cand.end - cand.start);
+        const spanEnd = cand.c1End != null ? cand.c1End : cand.end;
+        const spanLen = cand.splitIdx != null ? cand.splitIdx : cand.tokens.length;
+        const frac = Math.min(0.85, firstIdx / Math.max(1, spanLen));
+        return cand.start + frac * Math.max(0.5, spanEnd - cand.start);
       }
       if (seg.end > 0.4 && cand.end > cand.start) {
         return Math.max(cand.start, cand.end - seg.end * playbackRate * currentSyncRate);
       }
     }
-    // For word-level probes inside a longer cue, interpolate by first matching token position
-    if (seg.isWordProbe && cand.tokens.length > seg.tokens.length) {
-      const firstIdx = cand.tokens.indexOf(seg.tokens[0]);
-      if (firstIdx > 0) {
-        const frac = Math.min(0.85, firstIdx / cand.tokens.length);
-        return cand.start + frac * Math.max(0.5, cand.end - cand.start);
-      }
+    // For word-level probes inside a longer cue, interpolate within the single cue span
+    if (seg.isWordProbe && cand.tokens.length > seg.tokens.length && firstIdx > 0) {
+      const spanEnd = cand.c1End != null ? cand.c1End : cand.end;
+      const spanLen = cand.splitIdx != null ? cand.splitIdx : cand.tokens.length;
+      const frac = Math.min(0.85, firstIdx / Math.max(1, spanLen));
+      return cand.start + frac * Math.max(0.5, spanEnd - cand.start);
     }
     return cand.start;
   };
@@ -276,13 +286,13 @@ export function alignByTranscriptMatch(segments, cues, captureStartVideoTime, op
     const windowCues = [];
     for (let i = 0; i < cues.length; i++) {
       const c = cues[i];
-      if (c.end >= centerCueTime - radiusSec && c.start <= centerCueTime + radiusSec) {
+      if (!Number.isFinite(radiusSec) || (c.end >= centerCueTime - radiusSec && c.start <= centerCueTime + radiusSec)) {
         windowCues.push({ idx: i, start: c.start, end: c.end, text: c.text, tokens: tokenizeForAlignment(c.text) });
       }
     }
     if (!windowCues.length) return [];
 
-    // Pre-build 1-cue and 2-cue merged candidates for matching across cue splits
+    // Pre-build 1-cue and 2-cue merged candidates (storing c1/c2 split metadata to avoid gap interpolation error)
     const candidates = [];
     for (let i = 0; i < windowCues.length; i++) {
       const c1 = windowCues[i];
@@ -297,6 +307,9 @@ export function alignByTranscriptMatch(segments, cues, captureStartVideoTime, op
             candidates.push({
               start: c1.start,
               end: c2.end,
+              c1End: c1.end,
+              c2Start: c2.start,
+              splitIdx: c1.tokens.length,
               text: `${c1.text} ${c2.text}`,
               tokens: mergedTokens
             });
@@ -318,13 +331,13 @@ export function alignByTranscriptMatch(segments, cues, captureStartVideoTime, op
           secondScore = sim;
         }
       }
-      if (best && best.sim >= 0.34) {
+      const minSim = seg.tokens.length <= 3 ? 0.52 : 0.36;
+      if (best && best.sim >= minSim) {
         const speechVideoTime = captureStartVideoTime + seg.start * playbackRate;
         const matchedCueTime = estimateMatchedCueTime(seg, best.cand);
         const offsetSec = matchedCueTime - speechVideoTime * currentSyncRate;
-        const lengthFactor = Math.min(2.2, Math.sqrt(seg.tokens.length) / 2);
-        const uniqueness = Math.max(0.5, best.sim - secondScore * 0.5);
-        // Slightly down-weight seg.start === 0.0 when cleaner later onsets exist
+        const lengthFactor = Math.min(2.4, Math.sqrt(seg.tokens.length) / 1.9);
+        const uniqueness = Math.max(0.45, best.sim - secondScore * 0.55);
         const onsetWeight = seg.start >= 0.25 ? 1.25 : 0.78;
         const probeWeight = seg.isWordProbe ? 1.15 : seg.isCombined ? 1.1 : 1;
         votes.push({
@@ -341,9 +354,14 @@ export function alignByTranscriptMatch(segments, cues, captureStartVideoTime, op
   };
 
   let votes = runSearch(maxSearchSec);
-  if (!votes.length && maxSearchSec < 900) {
-    // Expand to ±15 min if subtitles are severely shifted
-    votes = runSearch(900);
+  const bestLocalSim = votes.reduce((m, v) => (v.sim > m ? v.sim : m), 0);
+  if (bestLocalSim < 0.58) {
+    // Expand to full movie track when local window had no strong match (handles >4min intro/version shifts)
+    const fullVotes = runSearch(Infinity);
+    const bestFullSim = fullVotes.reduce((m, v) => (v.sim > m ? v.sim : m), 0);
+    if (bestFullSim > bestLocalSim + 0.08 || !votes.length) {
+      votes = fullVotes;
+    }
   }
   if (!votes.length) {
     return { ok: false, reason: '找不到與語音相符的字幕台詞（可能字幕語言與配音不同，或字幕缺失）' };
@@ -366,7 +384,7 @@ export function alignByTranscriptMatch(segments, cues, captureStartVideoTime, op
   const consensusBonus = Math.min(0.22, (bestCluster.members.length - 1) * 0.06);
   const confidence = Math.min(0.99, roundTo(topVote.sim + consensusBonus, 2));
 
-  if (confidence < 0.38) {
+  if (confidence < 0.40) {
     return { ok: false, reason: '語音比對信心度偏低，請在對話較清楚的片段重試' };
   }
 

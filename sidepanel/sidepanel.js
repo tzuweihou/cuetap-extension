@@ -274,15 +274,22 @@ elSpAutoSyncBtn?.addEventListener('click', async () => {
     if (resp?.ok) {
       updateSyncBadge(resp.offsetSec, resp.syncRate);
       const sign = resp.offsetSec >= 0 ? '+' : '';
+      const providerName =
+        resp.provider === 'groq'
+          ? 'Groq'
+          : resp.provider === 'gemini'
+          ? 'Gemini'
+          : resp.provider === 'openai'
+          ? 'OpenAI'
+          : '本機';
       const tag =
         resp.method === 'ai-stt'
-          ? resp.wordAnchored
-            ? 'AI 詞級比對'
-            : 'AI 語音比對'
+          ? `${providerName}${resp.wordAnchored ? '詞級' : '語音'}比對`
           : resp.method === 'ai-vad'
-          ? 'AI 語音節奏對齊'
+          ? `${providerName}語音節奏對齊`
           : '本機波形對齊';
-      setSyncStatusLine(`已自動矯正 ${sign}${resp.offsetSec.toFixed(1)}s（${tag}）✓`, 'ok');
+      const sample = resp.matchedText ? ` · "${resp.matchedText.slice(0, 22)}…"` : '';
+      setSyncStatusLine(`已矯正 ${sign}${resp.offsetSec.toFixed(1)}s（${tag}${sample}）✓`, 'ok');
     } else {
       setSyncStatusLine(resp?.error || '自動對軸失敗，請點擊下方台詞旁的「對齊」手動快校', 'err');
     }
