@@ -701,7 +701,7 @@ function renderReview() {
 // Keyboard shortcuts for SRS Flashcards
 document.addEventListener('keydown', (e) => {
   if (currentTab !== 'review') return;
-  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.isComposing || e.repeat) return;
   const tag = (e.target?.tagName || '').toUpperCase();
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return;
 
@@ -710,6 +710,9 @@ document.addEventListener('keydown', (e) => {
   const card = dueCards[0];
 
   if (!reviewRevealed && (e.code === 'Space' || e.key === 'Enter')) {
+    if (e.key === 'Enter' && (tag === 'BUTTON' || tag === 'A') && !e.target.classList?.contains('reveal-btn')) {
+      return;
+    }
     e.preventDefault();
     reviewRevealed = true;
     renderReview();

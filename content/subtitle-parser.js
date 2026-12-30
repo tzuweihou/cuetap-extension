@@ -542,6 +542,38 @@
     return out;
   }
 
+  function resolveShortcutCueTarget(cues, timeSec, action, options = {}) {
+    if (!Array.isArray(cues) || !cues.length) return -1;
+    const offsetSec = Number(options.offsetSec) || 0;
+    const rate = Number.isFinite(options.syncRate) && options.syncRate > 0 ? options.syncRate : 1;
+    const recentJumpIndex =
+      typeof options.recentJumpIndex === 'number' &&
+      options.recentJumpIndex >= 0 &&
+      options.recentJumpIndex < cues.length
+        ? options.recentJumpIndex
+        : -1;
+
+    const activeIdx = findActiveCueIndex(cues, timeSec, offsetSec, rate);
+    const nearestIdx = findNearestCueIndex(cues, timeSec, offsetSec, rate);
+    const cueTime = timeSec * rate + offsetSec;
+    const baseIdx = recentJumpIndex >= 0 ? recentJumpIndex : activeIdx;
+
+    if (action === 'replay' || action === 'slow') {
+      return baseIdx >= 0 ? baseIdx : Math.max(0, nearestIdx);
+    }
+    if (action === 'prev') {
+      if (baseIdx >= 0) return Math.max(0, baseIdx - 1);
+      if (cueTime < cues[0].start) return 0;
+      return Math.max(0, nearestIdx);
+    }
+    if (action === 'next') {
+      if (baseIdx >= 0) return Math.min(cues.length - 1, baseIdx + 1);
+      if (cueTime < cues[0].start) return 0;
+      return Math.min(cues.length - 1, nearestIdx + 1);
+    }
+    return baseIdx >= 0 ? baseIdx : Math.max(0, nearestIdx);
+  }
+
   const api = {
     decodeEntities,
     cleanCueText,
@@ -556,6 +588,7 @@
     isLikelySubtitlePayload,
     findActiveCueIndex,
     findNearestCueIndex,
+    resolveShortcutCueTarget,
     exportSubtitles,
     detectTextLanguage,
     tokenizeText,

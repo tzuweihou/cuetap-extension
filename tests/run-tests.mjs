@@ -380,5 +380,50 @@ assert.ok(
   'Overlay must restore saved sync state, support 3rd-run drift refinement, and optimize DOM caption scan'
 );
 
-console.log('✅ All 16 CueTap v1.5.3 verification suites passed!');
+// 17. v1.5.4 Keyboard shortcut regression suite (R / S / A / D / E / Esc)
+const shortcutCues = [
+  { start: 10.0, end: 13.0, text: 'First cue' },
+  { start: 20.0, end: 23.0, text: 'Second cue' },
+  { start: 30.0, end: 33.0, text: 'Third cue' },
+  { start: 40.0, end: 43.0, text: 'Fourth cue' }
+];
+// Inside cue #2 (31.5s): R/S replay #2, A -> #1, D -> #3
+assert.equal(Parser.resolveShortcutCueTarget(shortcutCues, 31.5, 'replay'), 2, 'R inside cue should replay current cue');
+assert.equal(Parser.resolveShortcutCueTarget(shortcutCues, 31.5, 'slow'), 2, 'S inside cue should slow-replay current cue');
+assert.equal(Parser.resolveShortcutCueTarget(shortcutCues, 31.5, 'prev'), 1, 'A inside cue should go to previous cue');
+assert.equal(Parser.resolveShortcutCueTarget(shortcutCues, 31.5, 'next'), 3, 'D inside cue should go to next cue');
+
+// CRITICAL regression: in silent gap after cue #2 (35.0s) — MUST NOT jump to cue #0!
+assert.equal(Parser.resolveShortcutCueTarget(shortcutCues, 35.0, 'replay'), 2, 'R in silent gap must replay last spoken cue (#2), NOT cue #0');
+assert.equal(Parser.resolveShortcutCueTarget(shortcutCues, 35.0, 'slow'), 2, 'S in silent gap must slow-replay last spoken cue (#2), NOT cue #0');
+assert.equal(Parser.resolveShortcutCueTarget(shortcutCues, 35.0, 'prev'), 2, 'A in silent gap must go to last spoken cue (#2), NOT cue #0');
+assert.equal(Parser.resolveShortcutCueTarget(shortcutCues, 35.0, 'next'), 3, 'D in silent gap must jump to upcoming cue (#3), NOT cue #0');
+
+// Before first cue (2.0s): D jumps to cue #0 instead of skipping it
+assert.equal(Parser.resolveShortcutCueTarget(shortcutCues, 2.0, 'next'), 0, 'D before first cue should jump to cue #0');
+assert.equal(Parser.resolveShortcutCueTarget(shortcutCues, 2.0, 'replay'), 0, 'R before first cue should jump to cue #0');
+
+// Rapid consecutive stepping via recentJumpIndex + offsetSec support
+assert.equal(
+  Parser.resolveShortcutCueTarget(shortcutCues, 35.0, 'prev', { recentJumpIndex: 2 }),
+  1,
+  'Second rapid A press after jumping to #2 should step to #1'
+);
+assert.equal(
+  Parser.resolveShortcutCueTarget(shortcutCues, 25.0, 'replay', { offsetSec: 6.5, syncRate: 1 }),
+  2,
+  'Shortcut target must honor active sync offsetSec (25 + 6.5 = 31.5 -> cue #2)'
+);
+
+// Overlay shortcut hardening contracts
+assert.ok(
+  overlayCode.includes('resolveShortcutCueTarget') &&
+    overlayCode.includes('isEditableEvent(e)') &&
+    overlayCode.includes('resolveShortcutKey(e)') &&
+    overlayCode.includes('else if (slowReplayTargetEnd != null)'),
+  'Overlay must use resolveShortcutCueTarget, Shadow DOM isEditableEvent, IME key mapping, and preserve custom playbackRate'
+);
+
+console.log('✅ All 17 CueTap v1.5.4 verification suites passed!');
+
 

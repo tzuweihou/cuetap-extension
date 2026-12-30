@@ -119,8 +119,10 @@
     return Math.max(0, (cTime - offsetSec) / (syncRate || 1));
   }
   let lastAutoPausedCueIdx = -1;
+  let slowReplayTargetStart = null;
   let slowReplayTargetEnd = null;
   let normalPlaybackRateBeforeSlow = 1;
+  let lastShortcutJump = null; // { index, targetVideoTime, at }
   let pausedByPopover = false;
   let pausedByHover = false;
   let hoverResumeTimer = null;
@@ -221,11 +223,25 @@
     return `${m}:${String(r).padStart(2, '0')}`;
   }
 
-  function isEditableTarget(target) {
-    if (!target) return false;
+  function isEditableElement(target) {
+    if (!target || target.nodeType !== 1) return false;
     const tag = (target.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
     if (target.isContentEditable) return true;
+    const role = ((target.getAttribute && target.getAttribute('role')) || '').toLowerCase();
+    if (role === 'textbox' || role === 'searchbox' || role === 'combobox') return true;
+    return false;
+  }
+
+  function isEditableEvent(e) {
+    if (!e) return false;
+    if (isEditableElement(e.target)) return true;
+    if (typeof e.composedPath === 'function') {
+      const path = e.composedPath();
+      for (let i = 0; i < path.length; i++) {
+        if (isEditableElement(path[i])) return true;
+      }
+    }
     return false;
   }
 
@@ -502,6 +518,12 @@
     lastCueIndex = -1;
     lastAutoPausedCueIdx = -1;
     lastReportedVideoTime = -1;
+    lastShortcutJump = null;
+    if (slowReplayTargetEnd != null && activeVideo) {
+      activeVideo.playbackRate = normalPlaybackRateBeforeSlow || 1;
+    }
+    slowReplayTargetStart = null;
+    slowReplayTargetEnd = null;
     domFallbackText = '';
     clearDetectedNativeCaptionAttrs(true);
     updateSyncBadgeUI();
@@ -1063,10 +1085,18 @@
   function onVideoTimeUpdate(fromSeek = false) {
     if (!activeVideo || !settings.enabled) return;
 
-    // Restore normal playback speed after slow replay finishes
-    if (slowReplayTargetEnd != null && activeVideo.currentTime >= slowReplayTargetEnd) {
+    // Restore normal playback speed after slow replay finishes or if user manually seeks away
+    if (
+      slowReplayTargetEnd != null &&
+      (activeVideo.currentTime >= slowReplayTargetEnd ||
+        (fromSeek && slowReplayTargetStart != null && activeVideo.currentTime < slowReplayTargetStart - 0.5))
+    ) {
       activeVideo.playbackRate = normalPlaybackRateBeforeSlow || 1;
+      slowReplayTargetStart = null;
       slowReplayTargetEnd = null;
+    }
+    if (lastShortcutJump && fromSeek && Math.abs(activeVideo.currentTime - lastShortcutJump.targetVideoTime) > 1.5) {
+      lastShortcutJump = null;
     }
 
     const cues = getActiveCues();
@@ -3040,6 +3070,19 @@
 
   function getCurrentOriginalText() {
     const cues = getActiveCues();
+    if (cues.length && activeVideo) {
+      const activeIdx = Parser.findActiveCueIndex(cues, activeVideo.currentTime, offsetSec, syncRate);
+      if (activeIdx >= 0 && cues[activeIdx]) {
+        return cues[activeIdx].text;
+      }
+      const nearestIdx = Parser.findNearestCueIndex(cues, activeVideo.currentTime, offsetSec, syncRate);
+      if (nearestIdx >= 0 && cues[nearestIdx]) {
+        const cueTime = videoToCueTime(activeVideo.currentTime);
+        if (cueTime >= cues[nearestIdx].start && cueTime - cues[nearestIdx].end <= 5.0) {
+          return cues[nearestIdx].text;
+        }
+      }
+    }
     if (cues.length && lastCueIndex >= 0 && cues[lastCueIndex]) {
       return cues[lastCueIndex].text;
     }
@@ -3530,96 +3573,158 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  // --- Keyboard Shortcuts (A / S / D / E / R) ---
+  // --- Keyboard Shortcuts (A / S / D / E / R / Esc) ---
 
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
-      if (ui?.popover && !ui.popover.classList.contains('hidden')) {
-        e.preventDefault();
-        closePopover();
-        return;
-      }
-      if (ui?.moreMenu && !ui.moreMenu.classList.contains('hidden')) {
-        e.preventDefault();
-        ui.moreMenu.classList.add('hidden');
-        ui.moreBtn?.classList.remove('active');
-        ui.container.classList.remove('pinned-bar');
-        ui.container.classList.remove('bar-visible');
-        return;
-      }
-      if (isWebFullscreen) {
-        e.preventDefault();
-        if (window === window.top && !activeVideo) {
-          isWebFullscreen = false;
-          clearWebFullscreenInDocument();
-          sendRuntimeMessage({ type: 'TOGGLE_WEB_FULLSCREEN', active: false });
-        } else {
-          toggleWebFullscreen(false);
+  function resolveShortcutKey(e) {
+    const raw = typeof e.key === 'string' ? e.key.toLowerCase() : '';
+    if (/^[a-z]$/.test(raw)) return raw;
+    // Support CJK / Zhuyin (Bopomofo) IME left active while focus is on the video player
+    const codeMap = {
+      KeyA: 'a',
+      KeyS: 's',
+      KeyD: 'd',
+      KeyR: 'r',
+      KeyE: 'e'
+    };
+    return codeMap[e.code] || '';
+  }
+
+  function getRecentShortcutJumpIndex() {
+    if (!lastShortcutJump || !activeVideo) return -1;
+    if (Date.now() - lastShortcutJump.at > 700) {
+      lastShortcutJump = null;
+      return -1;
+    }
+    if (Math.abs(activeVideo.currentTime - lastShortcutJump.targetVideoTime) > 2.5) {
+      lastShortcutJump = null;
+      return -1;
+    }
+    return lastShortcutJump.index;
+  }
+
+  document.addEventListener(
+    'keydown',
+    (e) => {
+      if (e.key === 'Escape') {
+        if (ui?.popover && !ui.popover.classList.contains('hidden')) {
+          e.preventDefault();
+          e.stopPropagation();
+          closePopover();
+          return;
         }
+        if (ui?.moreMenu && !ui.moreMenu.classList.contains('hidden')) {
+          e.preventDefault();
+          e.stopPropagation();
+          ui.moreMenu.classList.add('hidden');
+          ui.moreBtn?.classList.remove('active');
+          ui.container.classList.remove('pinned-bar');
+          ui.container.classList.remove('bar-visible');
+          return;
+        }
+        if (isWebFullscreen) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (window === window.top && !activeVideo) {
+            isWebFullscreen = false;
+            clearWebFullscreenInDocument();
+            sendRuntimeMessage({ type: 'TOGGLE_WEB_FULLSCREEN', active: false });
+          } else {
+            toggleWebFullscreen(false);
+          }
+          return;
+        }
+      }
+
+      if (!settings.enabled || !settings.shortcutsEnabled || !activeVideo) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      if (isEditableEvent(e)) return;
+
+      const key = resolveShortcutKey(e);
+      if (!key) return;
+      const cues = getActiveCues();
+
+      if (key === 'e') {
+        if (e.repeat) return;
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        settings.showTranslation = !settings.showTranslation;
+        sendRuntimeMessage({
+          type: 'UPDATE_SETTINGS',
+          payload: { showTranslation: settings.showTranslation }
+        });
+        applyOverlaySettings();
+        if (settings.showTranslation && cues.length) {
+          const nearIdx = Parser.findNearestCueIndex(cues, activeVideo.currentTime, offsetSec, syncRate);
+          pretranslateWindow(Math.max(0, nearIdx));
+          renderCurrentSubtitle(true);
+        }
+        showHudToast(settings.showTranslation ? '已顯示雙語翻譯' : '已隱藏翻譯');
         return;
       }
-    }
 
-    if (!settings.enabled || !settings.shortcutsEnabled || !activeVideo) return;
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
-    if (isEditableTarget(e.target)) return;
+      if (!cues.length) return;
 
-    const key = e.key.toLowerCase();
-    const cues = getActiveCues();
+      const actionMap = { a: 'prev', d: 'next', s: 'slow', r: 'replay' };
+      const action = actionMap[key];
+      if (!action) return;
+      if (e.repeat && (action === 'replay' || action === 'slow')) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
 
-    if (key === 'e') {
       e.preventDefault();
-      settings.showTranslation = !settings.showTranslation;
-      sendRuntimeMessage({
-        type: 'UPDATE_SETTINGS',
-        payload: { showTranslation: settings.showTranslation }
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+
+      const targetIdx = Parser.resolveShortcutCueTarget(cues, activeVideo.currentTime, action, {
+        offsetSec,
+        syncRate,
+        recentJumpIndex: getRecentShortcutJumpIndex()
       });
-      applyOverlaySettings();
-      showHudToast(settings.showTranslation ? '已顯示雙語翻譯' : '已隱藏翻譯');
-      return;
-    }
+      if (targetIdx < 0 || !cues[targetIdx]) return;
 
-    if (!cues.length) return;
-
-    if (key === 'a') {
-      e.preventDefault();
-      const targetIdx = Math.max(0, (lastCueIndex > 0 ? lastCueIndex : 1) - 1);
-      jumpToCue(targetIdx, false);
-      showHudToast('上一句');
-    } else if (key === 'd') {
-      e.preventDefault();
-      const targetIdx = Math.min(cues.length - 1, Math.max(0, lastCueIndex + 1));
-      jumpToCue(targetIdx, false);
-      showHudToast('下一句');
-    } else if (key === 's') {
-      e.preventDefault();
-      const idx = lastCueIndex >= 0 ? lastCueIndex : 0;
-      jumpToCue(idx, true);
-      showHudToast(`${settings.slowPlaybackRate || 0.72}x 慢速重播`);
-    } else if (key === 'r') {
-      e.preventDefault();
-      const idx = lastCueIndex >= 0 ? lastCueIndex : 0;
-      jumpToCue(idx, false);
-      showHudToast('重播本句');
-    }
-  });
+      jumpToCue(targetIdx, action === 'slow');
+      if (action === 'prev') {
+        showHudToast('上一句');
+      } else if (action === 'next') {
+        showHudToast('下一句');
+      } else if (action === 'slow') {
+        showHudToast(`${settings.slowPlaybackRate || 0.72}x 慢速重播`);
+      } else {
+        showHudToast('重播本句');
+      }
+    },
+    true
+  );
 
   function jumpToCue(index, slow) {
     const cues = getActiveCues();
     if (!activeVideo || !cues[index]) return;
     const cue = cues[index];
+    const startPad = Math.min(0.02, Math.max(0, (cue.end - cue.start) * 0.2));
+    const targetVideoTime = Math.max(0, cueToVideoTime(cue.start) + startPad);
+
     lastAutoPausedCueIdx = -1;
     if (slow) {
       if (slowReplayTargetEnd == null) {
         normalPlaybackRateBeforeSlow = activeVideo.playbackRate || 1;
       }
       activeVideo.playbackRate = settings.slowPlaybackRate || 0.72;
+      slowReplayTargetStart = targetVideoTime;
       slowReplayTargetEnd = cueToVideoTime(cue.end);
-    } else {
-      slowReplayTargetEnd = null;
+    } else if (slowReplayTargetEnd != null) {
       activeVideo.playbackRate = normalPlaybackRateBeforeSlow || 1;
+      slowReplayTargetStart = null;
+      slowReplayTargetEnd = null;
     }
-    activeVideo.currentTime = Math.max(0, cueToVideoTime(cue.start) + 0.02);
+
+    lastCueIndex = index;
+    lastShortcutJump = { index, targetVideoTime, at: Date.now() };
+    activeVideo.currentTime = targetVideoTime;
+    pretranslateWindow(index);
+    renderCurrentSubtitle(true);
     if (activeVideo.paused) {
       activeVideo.play().catch(() => {});
     }
