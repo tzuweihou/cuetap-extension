@@ -334,6 +334,11 @@ elTranscriptList.addEventListener('pointerdown', (e) => {
 elTranscriptList.addEventListener('keydown', (e) => {
   if (['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
     pauseAutoFollowFromUser();
+    return;
+  }
+  if ((e.key === 'Enter' || e.key === ' ') && e.target?.classList?.contains('cue-item')) {
+    e.preventDefault();
+    e.target.click();
   }
 });
 

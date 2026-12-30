@@ -1114,6 +1114,13 @@ async function broadcastToAllTabs(message) {
 
 // --- Top-level synchronous listener registration ---
 
+chrome.tabs.onRemoved.addListener((tabId) => {
+  activeVideoFrameByTab.delete(tabId);
+  activeCueByTab.delete(tabId);
+  inFlightAutoSyncTabs.delete(tabId);
+  chrome.storage.session.remove(`${STORAGE_KEYS.TRANSCRIPT_SESSION}_${tabId}`).catch(() => {});
+});
+
 chrome.runtime.onInstalled.addListener(async (details) => {
   if (details.reason === 'install') {
     const existing = await chrome.storage.local.get(STORAGE_KEYS.SETTINGS);

@@ -72,6 +72,7 @@
     if (!text || !looksLikeSubtitleText(text)) return;
     const key = `${url}::${text.length}`;
     if (seenUrls.has(key)) return;
+    if (seenUrls.size >= 500) seenUrls.clear();
     seenUrls.add(key);
 
     emit({
@@ -286,6 +287,10 @@
   if (/youtube\.com$|youtu\.be$/i.test(window.location.hostname)) {
     window.addEventListener('yt-navigate-finish', () => {
       lastYtVideoId = '';
+      buffer.length = 0;
+      if (seenUrls.size > 500) seenUrls.clear();
+      if (seenPerfUrls.size > 500) seenPerfUrls.clear();
+      emit({ kind: 'VIDEO_NAVIGATED', url: window.location.href });
       setTimeout(scanYouTubePlayerResponse, 500);
       setTimeout(scanYouTubePlayerResponse, 1800);
     });
@@ -307,6 +312,7 @@
       for (const seen of seenUrls) {
         if (seen.startsWith(`${url}::`)) return;
       }
+      if (seenPerfUrls.size >= 500) seenPerfUrls.clear();
       seenPerfUrls.add(url);
       emit({
         kind: 'SUBTITLE_RESOURCE_URL',

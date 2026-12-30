@@ -77,6 +77,11 @@
     showTranslation: true,
     hideNativeSubtitles: true,
     theme: 'classic',
+    customOrigColor: '#ffffff',
+    customTransColor: '#bae6fd',
+    customBgColor: '#0f172a',
+    customBgOpacity: 52,
+    customBlur: 20,
     watchMode: 'normal',
     fontSize: 22,
     translationScale: 0.82,
@@ -88,7 +93,8 @@
     showFurigana: true,
     shortcutsEnabled: true,
     slowPlaybackRate: 0.72,
-    aiProvider: 'free'
+    aiProvider: 'free',
+    subtitleUseFreeEngine: true
   };
 
   let settings = { ...DEFAULT_SETTINGS };
@@ -446,6 +452,13 @@
       for (const [orig, trans] of Object.entries(resp.translations)) {
         if (trans) translationMap.set(orig, trans);
       }
+      if (translationMap.size > 2500) {
+        let excess = translationMap.size - 2000;
+        for (const k of translationMap.keys()) {
+          translationMap.delete(k);
+          if (--excess <= 0) break;
+        }
+      }
       renderCurrentSubtitle(true);
       scheduleTranscriptSync();
     }
@@ -468,6 +481,30 @@
   }
 
   // --- Track Management ---
+
+  let currentYoutubeVideoId = '';
+
+  function resetTracksForNavigation() {
+    tracksMap.clear();
+    activeTrackId = null;
+    offsetSec = 0;
+    syncRate = 1;
+    syncAnchors = [];
+    lastCueIndex = -1;
+    lastAutoPausedCueIdx = -1;
+    lastReportedVideoTime = -1;
+    domFallbackText = '';
+    clearDetectedNativeCaptionAttrs(true);
+    updateSyncBadgeUI();
+    refreshTrackSelector();
+    if (ui?.subBox) ui.subBox.classList.add('empty');
+    if (ui?.origLine) {
+      ui.origLine.dataset.raw = '';
+      clearEl(ui.origLine);
+    }
+    if (ui?.transLine) ui.transLine.textContent = '';
+    ui?.hideGlossTip?.();
+  }
 
   function registerTrack({ id, label, source, lang = '', cues }) {
     if (!Array.isArray(cues) || !cues.length) return;
@@ -498,7 +535,7 @@
     syncNativeSubtitleVisibility();
 
     if (activeVideo) {
-      const idx = Parser.findActiveCueIndex(getActiveCues(), activeVideo.currentTime, offsetSec);
+      const idx = Parser.findActiveCueIndex(getActiveCues(), activeVideo.currentTime, offsetSec, syncRate);
       pretranslateWindow(Math.max(0, idx));
       renderCurrentSubtitle(true);
       scheduleTranscriptSync();
@@ -608,6 +645,12 @@
     }
     if (!msg || !msg.kind) return;
 
+    if (msg.kind === 'VIDEO_NAVIGATED') {
+      currentYoutubeVideoId = '';
+      resetTracksForNavigation();
+      return;
+    }
+
     if (msg.kind === 'SUBTITLE_PAYLOAD' && msg.text) {
       const cues = Parser.parseSubtitles(msg.text, msg.url);
       if (cues.length) {
@@ -648,12 +691,17 @@
     }
 
     if (msg.kind === 'YOUTUBE_TRACKS' && Array.isArray(msg.tracks) && msg.tracks.length) {
+      if (msg.videoId && msg.videoId !== currentYoutubeVideoId) {
+        if (currentYoutubeVideoId) {
+          resetTracksForNavigation();
+        }
+        currentYoutubeVideoId = msg.videoId;
+      }
       // Choose best source track: prefer manual (non-asr) track matching sourceLang, or English, or first
       const preferred = selectBestYouTubeTrack(msg.tracks);
       if (preferred && preferred.baseUrl) {
         await fetchAndRegisterYouTubeTrack(preferred, msg.videoId);
       }
-      // Also pre-register secondary manual tracks if user wants to switch? Load top 1 automatically to stay fast.
     }
   });
 
@@ -932,29 +980,40 @@
     startDomSubtitleObserver(container);
   }
 
+  const boundVideos = new WeakSet();
+
   function bindVideo(video) {
     if (!video || video === activeVideo) return;
     activeVideo = video;
+    lastReportedVideoTime = -1;
     ensureOverlayMounted(video);
     scanVideoTracks(video);
 
-    video.addEventListener('timeupdate', () => onVideoTimeUpdate(false));
-    video.addEventListener('seeked', () => {
-      lastAutoPausedCueIdx = -1;
-      onVideoTimeUpdate(true);
-    });
-    video.addEventListener('loadedmetadata', () => {
-      scanVideoTracks(video);
-      ensureOverlayMounted(video);
-    });
-    video.addEventListener('play', () => {
-      if (Date.now() < popoverPauseGuardUntil) {
-        video.pause();
-        return;
-      }
-      if (pausedByPopover) pausedByPopover = false;
-      if (pausedByHover) pausedByHover = false;
-    });
+    if (!boundVideos.has(video)) {
+      boundVideos.add(video);
+      video.addEventListener('timeupdate', () => {
+        if (video === activeVideo) onVideoTimeUpdate(false);
+      });
+      video.addEventListener('seeked', () => {
+        if (video !== activeVideo) return;
+        lastAutoPausedCueIdx = -1;
+        onVideoTimeUpdate(true);
+      });
+      video.addEventListener('loadedmetadata', () => {
+        if (video !== activeVideo) return;
+        scanVideoTracks(video);
+        ensureOverlayMounted(video);
+      });
+      video.addEventListener('play', () => {
+        if (video !== activeVideo) return;
+        if (Date.now() < popoverPauseGuardUntil) {
+          video.pause();
+          return;
+        }
+        if (pausedByPopover) pausedByPopover = false;
+        if (pausedByHover) pausedByHover = false;
+      });
+    }
 
     if (
       video.textTracks &&
@@ -963,10 +1022,12 @@
     ) {
       boundTrackListVideos.add(video);
       video.textTracks.addEventListener('addtrack', () => {
+        if (video !== activeVideo) return;
         scanVideoTracks(video);
         syncNativeSubtitleVisibility();
       });
       video.textTracks.addEventListener('change', () => {
+        if (video !== activeVideo) return;
         scanVideoTracks(video);
         if (settings.enabled && settings.hideNativeSubtitles) {
           syncNativeSubtitleVisibility();
@@ -2750,6 +2811,9 @@
       }
       audioOnly = new MediaStream(audioTracks);
       audioCtx = new AudioContext();
+      if (audioCtx.state === 'suspended') {
+        await audioCtx.resume().catch(() => {});
+      }
       const source = audioCtx.createMediaStreamSource(audioOnly);
       const highpass = audioCtx.createBiquadFilter();
       highpass.type = 'highpass';

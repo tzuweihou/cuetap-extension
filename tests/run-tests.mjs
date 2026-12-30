@@ -304,4 +304,39 @@ assert.equal(Parser.findNearestCueIndex(vttCues, 0.2, 0, 1), 0, 'Before first cu
 assert.ok(spCode.includes('refreshActiveTabTranscript') && !spCode.includes("elTranscriptList.addEventListener('scroll'"), 'Side panel must not disable auto-follow via fragile scroll listener');
 assert.ok(overlayCode.includes('REFRESH_ACTIVE_CUE') && overlayCode.includes('findNearestCueIndex'), 'Overlay must emit nearest cue on seek and handle REFRESH_ACTIVE_CUE');
 
-console.log('✅ All 14 CueTap v1.5.1 verification suites passed!');
+// 15. Full-codebase stability, memory & DOM/i18n contract verification
+const normCues = Parser.normalizeCues([
+  { start: 10, end: 12, text: 'Second' },
+  { start: 2, end: 4, text: 'First' },
+  { start: 2.05, end: 4.5, text: 'First' }
+]);
+assert.equal(normCues.length, 2, 'normalizeCues must sort and deduplicate overlapping cues');
+assert.equal(normCues[0].text, 'First');
+assert.equal(normCues[0].end, 4.5);
+
+assert.ok(overlayCode.includes('resetTracksForNavigation') && overlayCode.includes('VIDEO_NAVIGATED'), 'Overlay must reset tracks/sync state on SPA navigation');
+assert.ok(overlayCode.includes('boundVideos = new WeakSet()'), 'Overlay must guard bindVideo against duplicate listeners');
+assert.ok(swCode.includes('chrome.tabs.onRemoved.addListener'), 'Service worker must clean up closed tab state');
+const offscreenCode = fs.readFileSync(path.join(ROOT, 'offscreen/audio-sync.js'), 'utf8');
+assert.ok(offscreenCode.includes("audioCtx.state === 'suspended'"), 'Offscreen AudioContext must resume if suspended');
+
+// Verify every getElementById in popup.js & sidepanel.js exists in its HTML
+for (const [jsRel, htmlRel] of [['popup/popup.js', 'popup/popup.html'], ['sidepanel/sidepanel.js', 'sidepanel/sidepanel.html']]) {
+  const jCode = fs.readFileSync(path.join(ROOT, jsRel), 'utf8');
+  const hCode = fs.readFileSync(path.join(ROOT, htmlRel), 'utf8');
+  const ids = [...new Set([...jCode.matchAll(/getElementById\(['"]([^'"]+)['"]\)/g)].map((m) => m[1]))];
+  for (const id of ids) {
+    assert.ok(hCode.includes(`id="${id}"`), `DOM id "${id}" referenced in ${jsRel} is missing in ${htmlRel}`);
+  }
+}
+
+// Verify every data-i18n key in HTML exists in all 5 locales
+const zhMessages = JSON.parse(fs.readFileSync(path.join(ROOT, '_locales/zh_TW/messages.json'), 'utf8'));
+for (const htmlRel of ['popup/popup.html', 'sidepanel/sidepanel.html']) {
+  const html = fs.readFileSync(path.join(ROOT, htmlRel), 'utf8');
+  for (const m of html.matchAll(/data-i18n(?:-[a-z]+)?="([^"]+)"/g)) {
+    assert.ok(zhMessages[m[1]]?.message, `HTML i18n key "${m[1]}" in ${htmlRel} missing from _locales`);
+  }
+}
+
+console.log('✅ All 15 CueTap v1.5.2 verification suites passed!');

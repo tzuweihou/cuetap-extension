@@ -519,6 +519,29 @@
     return tokens;
   }
 
+  function normalizeCues(cues) {
+    if (!Array.isArray(cues) || !cues.length) return [];
+    const sorted = cues
+      .filter((c) => c && typeof c.text === 'string' && c.text.trim())
+      .map((c) => ({
+        start: Math.max(0, Number(c.start) || 0),
+        end: Math.max(Number(c.start) || 0, Number(c.end) || (Number(c.start) || 0) + 2.5),
+        text: c.text.trim()
+      }))
+      .sort((a, b) => a.start - b.start || a.end - b.end);
+
+    const out = [];
+    for (const c of sorted) {
+      const prev = out[out.length - 1];
+      if (prev && Math.abs(prev.start - c.start) < 0.15 && prev.text === c.text) {
+        prev.end = Math.max(prev.end, c.end);
+        continue;
+      }
+      out.push(c);
+    }
+    return out;
+  }
+
   const api = {
     decodeEntities,
     cleanCueText,
@@ -528,6 +551,7 @@
     parseYouTubeXml,
     parseAss,
     parseSubtitles,
+    normalizeCues,
     detectFormat,
     isLikelySubtitlePayload,
     findActiveCueIndex,

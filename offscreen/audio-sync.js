@@ -78,6 +78,9 @@
     });
 
     const audioCtx = new AudioContext();
+    if (audioCtx.state === 'suspended') {
+      await audioCtx.resume().catch(() => {});
+    }
     let sampleTimer = null;
     let stopTimer = null;
     let recorder = null;
