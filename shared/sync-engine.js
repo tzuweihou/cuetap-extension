@@ -428,6 +428,8 @@ export function alignWordStreamToCueOnsets(rawWords, cues, captureStartVideoTime
   const fullTranscript = stream.map((w) => w.word).join(' ');
   const hallucinationClip = isLikelyHallucinationText(fullTranscript);
 
+  const isContentWordUnit = (w) => w.length >= 3 || /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(w);
+
   // Align cue.words[cueStartIdx..] forward against stream[streamStartIdx..]
   const scoreForwardAlignment = (cueWords, cueStartIdx, streamStartIdx) => {
     let ci = cueStartIdx;
@@ -445,7 +447,7 @@ export function alignWordStreamToCueOnsets(rawWords, cues, captureStartVideoTime
       if (direct >= 0.8) {
         scoreSum += direct;
         matched++;
-        if (cueWords[ci].length >= 3) matchedLong++;
+        if (isContentWordUnit(cueWords[ci])) matchedLong++;
         lastMatchedSi = si;
         ci++;
         si++;
@@ -458,7 +460,7 @@ export function alignWordStreamToCueOnsets(rawWords, cues, captureStartVideoTime
       if (skipStream >= 0.85 && skipStream >= skipCue) {
         scoreSum += skipStream * 0.9;
         matched++;
-        if (cueWords[ci].length >= 3) matchedLong++;
+        if (isContentWordUnit(cueWords[ci])) matchedLong++;
         lastMatchedSi = si + 1;
         ci++;
         si += 2;
@@ -466,7 +468,7 @@ export function alignWordStreamToCueOnsets(rawWords, cues, captureStartVideoTime
       } else if (skipCue >= 0.85) {
         scoreSum += skipCue * 0.9;
         matched++;
-        if (cueWords[ci + 1].length >= 3) matchedLong++;
+        if (isContentWordUnit(cueWords[ci + 1])) matchedLong++;
         lastMatchedSi = si;
         ci += 2;
         si++;

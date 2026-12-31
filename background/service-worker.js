@@ -1731,15 +1731,20 @@ function parseWhisperVerboseResponse(data) {
       ? [{ start: 0, end: 8, text: String(data.text).trim() }]
       : [];
 
-  const words = Array.isArray(data?.words)
-    ? data.words
-        .map((w) => ({
-          word: String(w.word || w.text || '').trim(),
-          start: Number(w.start) || 0,
-          end: Number(w.end) || 0
-        }))
-        .filter((w) => w.word)
-    : [];
+  const rawWords =
+    Array.isArray(data?.words) && data.words.length
+      ? data.words
+      : Array.isArray(data?.segments)
+      ? data.segments.flatMap((s) => (Array.isArray(s?.words) ? s.words : []))
+      : [];
+
+  const words = rawWords
+    .map((w) => ({
+      word: String(w.word || w.text || '').trim(),
+      start: Number(w.start) || 0,
+      end: Number(w.end) || 0
+    }))
+    .filter((w) => w.word);
 
   return { segments, words, language: String(data?.language || '') };
 }

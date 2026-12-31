@@ -1461,7 +1461,52 @@ assert.ok(
   'pauseVideoForHover and pauseVideoForPopover must explicitly include Shadow-DOM activeVideo'
 );
 
-console.log('✅ All 41 CueTap v1.9.2 store-release verification suites passed!');
+// 42. v1.9.3 Japanese/Korean Stage-1 word-onset alignment, nested Whisper segment words & empty-audio guard
+const jaMultiCues = [
+  { start: 105.50, end: 108.00, text: '今日は本当にいい天気ですね。' },
+  { start: 109.20, end: 111.50, text: '駅まで一緒に歩きましょう。' }
+];
+const jaWords = [
+  { word: '今日は', start: 1.50, end: 2.00 },
+  { word: '本当に', start: 2.00, end: 2.50 },
+  { word: 'いい', start: 2.50, end: 2.80 },
+  { word: '天気ですね', start: 2.80, end: 3.60 },
+  { word: '駅まで', start: 5.20, end: 5.80 },
+  { word: '一緒に', start: 5.80, end: 6.40 },
+  { word: '歩きましょう', start: 6.40, end: 7.40 }
+];
+const jaOnsetRes = alignWordStreamToCueOnsets(jaWords, jaMultiCues, 100.0);
+assert.ok(jaOnsetRes?.ok, 'Japanese subtitles must succeed in Stage 1 alignWordStreamToCueOnsets');
+assert.equal(jaOnsetRes.lockedCueCount, 2, 'Japanese 2-cue clip must lock both cues');
+assert.ok(Math.abs(jaOnsetRes.offsetSec - 4.00) <= 0.05, `Expected Japanese onset offset +4.00s, got ${jaOnsetRes.offsetSec}`);
+
+const koCues = [
+  { start: 210.00, end: 212.50, text: '나 정말 여기 가기 싫어.' },
+  { start: 214.00, end: 216.20, text: '지금 바로 출발하자.' }
+];
+const koWords = [
+  { word: '나', start: 2.00, end: 2.20 },
+  { word: '정말', start: 2.20, end: 2.60 },
+  { word: '여기', start: 2.60, end: 3.00 },
+  { word: '가기', start: 3.00, end: 3.40 },
+  { word: '싫어', start: 3.40, end: 3.90 },
+  { word: '지금', start: 6.00, end: 6.40 },
+  { word: '바로', start: 6.40, end: 6.80 },
+  { word: '출발하자', start: 6.80, end: 7.60 }
+];
+const koOnsetRes = alignWordStreamToCueOnsets(koWords, koCues, 200.0);
+assert.ok(koOnsetRes?.ok && koOnsetRes.lockedCueCount === 2, 'Korean short-word subtitles must succeed in Stage 1 alignWordStreamToCueOnsets');
+assert.ok(Math.abs(koOnsetRes.offsetSec - 8.00) <= 0.05, `Expected Korean onset offset +8.00s, got ${koOnsetRes.offsetSec}`);
+
+const swCode42 = fs.readFileSync(path.join(ROOT, 'background/service-worker.js'), 'utf8');
+const offscreenCode42 = fs.readFileSync(path.join(ROOT, 'offscreen/audio-sync.js'), 'utf8');
+assert.ok(
+  swCode42.includes('data.segments.flatMap((s) => (Array.isArray(s?.words) ? s.words : []))') &&
+    offscreenCode42.includes('if (recordAudio && !audioBase64)'),
+  'Service worker must extract nested segment.words and offscreen must reject empty audioBase64 captures'
+);
+
+console.log('✅ All 42 CueTap v1.9.3 store-release verification suites passed!');
 
 
 

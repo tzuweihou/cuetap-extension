@@ -374,6 +374,13 @@
         }
       }
 
+      if (recordAudio && !audioBase64) {
+        return {
+          ok: false,
+          error: '未擷取到有效的分頁音訊資料，請確認影片正常播放且有聲音輸出後重試'
+        };
+      }
+
       return {
         ok: true,
         vadEnvelope: rmsToVadEnvelope(rmsSamples),
