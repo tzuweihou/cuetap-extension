@@ -704,6 +704,56 @@
   // --- Track Management ---
 
   let currentYoutubeVideoId = '';
+  const IS_YOUTUBE_PAGE = /(^|\.)youtube\.com$/i.test(window.location.hostname);
+  let activeVideoSrcKey = '';
+  let activeVideoDuration = 0;
+  let activeVideoLastTime = 0;
+  let pendingBlobSrcSwitch = null;
+
+  function normalizeVideoSrcKey(rawSrc) {
+    const s = String(rawSrc || '').trim();
+    if (!s) return '';
+    if (s.startsWith('blob:') || s.startsWith('data:')) return s;
+    try {
+      const u = new URL(s, window.location.href);
+      return `${u.origin}${u.pathname}`;
+    } catch {
+      return s.split(/[?#]/)[0];
+    }
+  }
+
+  function isDifferentVideoSource(prev, next) {
+    if (!prev?.srcKey || !next?.srcKey || prev.srcKey === next.srcKey) return false;
+    const prevIsBlob = prev.srcKey.startsWith('blob:');
+    const nextIsBlob = next.srcKey.startsWith('blob:');
+    if (!prevIsBlob && !nextIsBlob) return true;
+    const durationChanged =
+      Number.isFinite(prev.duration) &&
+      Number.isFinite(next.duration) &&
+      prev.duration > 5 &&
+      next.duration > 5 &&
+      Math.abs(next.duration - prev.duration) > 2.5;
+    const restartedFromBeginning = (Number(prev.lastTime) || 0) > 3.0 && (Number(next.currentTime) || 0) < 2.0;
+    return durationChanged || restartedFromBeginning;
+  }
+
+  function notifyBridgeClearCache() {
+    try {
+      window.dispatchEvent(new CustomEvent('__cuetap_reset__'));
+    } catch {
+      // Ignore
+    }
+  }
+
+  function clearVisibleSubtitleDisplay() {
+    if (ui?.subBox) ui.subBox.classList.add('empty');
+    if (ui?.origLine) {
+      ui.origLine.dataset.raw = '';
+      clearEl(ui.origLine);
+    }
+    if (ui?.transLine) ui.transLine.textContent = '';
+    ui?.hideGlossTip?.();
+  }
 
   function resetTracksForNavigation() {
     tracksMap.clear();
@@ -716,6 +766,10 @@
     lastAutoPausedCueIdx = -1;
     lastReportedVideoTime = -1;
     lastShortcutJump = null;
+    activeVideoSrcKey = '';
+    activeVideoDuration = 0;
+    activeVideoLastTime = 0;
+    pendingBlobSrcSwitch = null;
     translationQueue.clear();
     clearTimeout(seekPretranslateTimer);
     seekPretranslateTimer = null;
@@ -730,13 +784,7 @@
     clearDetectedNativeCaptionAttrs(true);
     updateSyncBadgeUI();
     refreshTrackSelector();
-    if (ui?.subBox) ui.subBox.classList.add('empty');
-    if (ui?.origLine) {
-      ui.origLine.dataset.raw = '';
-      clearEl(ui.origLine);
-    }
-    if (ui?.transLine) ui.transLine.textContent = '';
-    ui?.hideGlossTip?.();
+    clearVisibleSubtitleDisplay();
     if (transcriptSyncTimer) {
       clearTimeout(transcriptSyncTimer);
       transcriptSyncTimer = null;
@@ -1480,7 +1528,29 @@
 
   function bindVideo(video) {
     if (!video || video === activeVideo) return;
+    const prevVideo = activeVideo;
+    const incomingSrcKey = normalizeVideoSrcKey(video.currentSrc || video.getAttribute('src') || '');
+    if (
+      !IS_YOUTUBE_PAGE &&
+      prevVideo &&
+      !prevVideo.isConnected &&
+      tracksMap.size > 0 &&
+      (!incomingSrcKey ||
+        !activeVideoSrcKey ||
+        isDifferentVideoSource(
+          { srcKey: activeVideoSrcKey, duration: activeVideoDuration, lastTime: activeVideoLastTime },
+          { srcKey: incomingSrcKey, duration: Number(video.duration) || 0, currentTime: Number(video.currentTime) || 0 }
+        ))
+    ) {
+      resetTracksForNavigation();
+      notifyBridgeClearCache();
+      restoreSavedVideoSync('');
+    }
     activeVideo = video;
+    if (!IS_YOUTUBE_PAGE) {
+      if (incomingSrcKey) activeVideoSrcKey = incomingSrcKey;
+      if (Number.isFinite(video.duration) && video.duration > 0) activeVideoDuration = video.duration;
+    }
     lastReportedVideoTime = -1;
     ensureOverlayMounted(video);
     scanVideoTracks(video);
@@ -1489,15 +1559,76 @@
     if (!boundVideos.has(video)) {
       boundVideos.add(video);
       video.addEventListener('timeupdate', () => {
-        if (video === activeVideo) onVideoTimeUpdate(false);
+        if (video !== activeVideo) return;
+        if (!IS_YOUTUBE_PAGE && video.currentTime > 0) {
+          activeVideoLastTime = video.currentTime;
+        }
+        onVideoTimeUpdate(false);
       });
       video.addEventListener('seeked', () => {
         if (video !== activeVideo) return;
         lastAutoPausedCueIdx = -1;
         onVideoTimeUpdate(true);
       });
+      video.addEventListener('emptied', () => {
+        if (video !== activeVideo || IS_YOUTUBE_PAGE) return;
+        if (activeVideoSrcKey) {
+          clearVisibleSubtitleDisplay();
+          pendingBlobSrcSwitch = {
+            prevSrcKey: activeVideoSrcKey,
+            prevDuration: activeVideoDuration,
+            prevTime: activeVideoLastTime
+          };
+        }
+      });
+      video.addEventListener('loadstart', () => {
+        if (video !== activeVideo || IS_YOUTUBE_PAGE) return;
+        const nextSrcKey = normalizeVideoSrcKey(video.currentSrc || video.getAttribute('src') || '');
+        if (!nextSrcKey) return;
+        if (activeVideoSrcKey && nextSrcKey !== activeVideoSrcKey) {
+          if (!nextSrcKey.startsWith('blob:') && !activeVideoSrcKey.startsWith('blob:')) {
+            resetTracksForNavigation();
+            notifyBridgeClearCache();
+            activeVideoSrcKey = nextSrcKey;
+            restoreSavedVideoSync('');
+          } else {
+            clearVisibleSubtitleDisplay();
+            pendingBlobSrcSwitch = {
+              prevSrcKey: activeVideoSrcKey,
+              prevDuration: activeVideoDuration,
+              prevTime: activeVideoLastTime
+            };
+          }
+        } else if (!activeVideoSrcKey) {
+          activeVideoSrcKey = nextSrcKey;
+        }
+      });
       video.addEventListener('loadedmetadata', () => {
         if (video !== activeVideo) return;
+        if (!IS_YOUTUBE_PAGE) {
+          const nextSrcKey = normalizeVideoSrcKey(video.currentSrc || video.getAttribute('src') || '');
+          const newDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+          const prevInfo =
+            pendingBlobSrcSwitch ||
+            (activeVideoSrcKey
+              ? { prevSrcKey: activeVideoSrcKey, prevDuration: activeVideoDuration, prevTime: activeVideoLastTime }
+              : null);
+          if (
+            prevInfo &&
+            nextSrcKey &&
+            isDifferentVideoSource(
+              { srcKey: prevInfo.prevSrcKey, duration: prevInfo.prevDuration, lastTime: prevInfo.prevTime },
+              { srcKey: nextSrcKey, duration: newDur, currentTime: Number(video.currentTime) || 0 }
+            )
+          ) {
+            resetTracksForNavigation();
+            notifyBridgeClearCache();
+            restoreSavedVideoSync('');
+          }
+          pendingBlobSrcSwitch = null;
+          if (nextSrcKey) activeVideoSrcKey = nextSrcKey;
+          if (newDur > 0) activeVideoDuration = newDur;
+        }
         scanVideoTracks(video);
         ensureOverlayMounted(video);
         registerVideoFrameWithBackend();

@@ -6,10 +6,18 @@
 
   const EVENT_OUT = '__cuetap_bridge__';
   const EVENT_READY = '__cuetap_ready__';
+  const EVENT_RESET = '__cuetap_reset__';
   const MAX_BUFFER = 30;
   const MAX_PAYLOAD_BYTES = 4 * 1024 * 1024;
   const buffer = [];
   const seenUrls = new Set();
+  const seenPerfUrls = new Set();
+
+  window.addEventListener(EVENT_RESET, () => {
+    buffer.length = 0;
+    seenUrls.clear();
+    seenPerfUrls.clear();
+  });
 
   function emit(msg) {
     try {
@@ -718,10 +726,70 @@
         onYouTubeVideoSwitched('poll');
       }
     }, 650);
+  } else {
+    // Universal SPA navigation detector for non-YouTube sites (Netflix, Disney+, Bilibili, streaming SPAs, embedded players)
+    const TRANSIENT_TIME_PARAMS = new Set(['t', 'time', 'start', 'seek', 'timestamp', 'progress', 'from']);
+    const normalizeSpaUrlForReset = (rawUrl) => {
+      try {
+        const u = new URL(rawUrl, window.location.href);
+        const kept = [];
+        for (const [k, v] of u.searchParams.entries()) {
+          if (!TRANSIENT_TIME_PARAMS.has(k.toLowerCase())) {
+            kept.push(`${k}=${v}`);
+          }
+        }
+        kept.sort();
+        const routeHash = /^#[!/]/.test(u.hash) ? u.hash : '';
+        return `${u.origin}${u.pathname}${kept.length ? `?${kept.join('&')}` : ''}${routeHash}`;
+      } catch {
+        return String(rawUrl || '');
+      }
+    };
+
+    let lastGenericNavKey = normalizeSpaUrlForReset(window.location.href);
+
+    const onGenericSpaNavigate = (reason) => {
+      const href = window.location.href;
+      const nextKey = normalizeSpaUrlForReset(href);
+      if (!nextKey || nextKey === lastGenericNavKey) return;
+      lastGenericNavKey = nextKey;
+      buffer.length = 0;
+      seenUrls.clear();
+      seenPerfUrls.clear();
+      emit({ kind: 'VIDEO_NAVIGATED', url: href, isGenericNav: true, reason });
+    };
+
+    try {
+      const origPushState = history.pushState;
+      if (typeof origPushState === 'function') {
+        history.pushState = function (...args) {
+          const ret = origPushState.apply(this, args);
+          onGenericSpaNavigate('pushState');
+          return ret;
+        };
+      }
+      const origReplaceState = history.replaceState;
+      if (typeof origReplaceState === 'function') {
+        history.replaceState = function (...args) {
+          const ret = origReplaceState.apply(this, args);
+          onGenericSpaNavigate('replaceState');
+          return ret;
+        };
+      }
+    } catch {
+      // Ignore if history API is locked
+    }
+
+    window.addEventListener('popstate', () => onGenericSpaNavigate('popstate'));
+    window.addEventListener('hashchange', () => onGenericSpaNavigate('hashchange'));
+
+    setInterval(() => {
+      if (document.hidden) return;
+      onGenericSpaNavigate('poll');
+    }, 750);
   }
 
   // 5. PerformanceObserver fallback for Web-Worker / buffered streaming subtitle URLs (YouTube, Disney+, Max, Prime)
-  const seenPerfUrls = new Set();
   const PERF_SUB_RE = /(\.(vtt|srt|ass|ssa|ttml|dfxp|xml)(\?|#|$)|\/api\/timedtext|\/subtitles?\/|\/captions?\/|\/text\/.*\.(vtt|ttml|xml))/i;
   function inspectResourceEntry(entry) {
     try {

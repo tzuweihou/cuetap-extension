@@ -1342,7 +1342,103 @@ assert.ok(
   'overlay.js must restrict 2-point auto-drift to wordAnchored anchors and support PCM WAV fallback capture'
 );
 
-console.log('✅ All 39 CueTap v1.9.0 store-release verification suites passed!');
+// 40. v1.9.1 Universal non-YouTube SPA navigation & in-place <video> source-change auto-reset
+const bridgeCode40 = fs.readFileSync(path.join(ROOT, 'content/page-bridge.js'), 'utf8');
+const overlayCode40 = fs.readFileSync(path.join(ROOT, 'content/overlay.js'), 'utf8');
+
+const spaNormMatch = bridgeCode40.match(/const TRANSIENT_TIME_PARAMS = [\s\S]*?const normalizeSpaUrlForReset = [\s\S]*?\n    \};/);
+const srcKeyMatch = overlayCode40.match(/function normalizeVideoSrcKey[\s\S]*?\n  \}/);
+const diffSrcMatch = overlayCode40.match(/function isDifferentVideoSource[\s\S]*?\n  \}/);
+assert.ok(spaNormMatch && srcKeyMatch && diffSrcMatch, 'SPA URL normalizer and video source-change helpers must exist');
+
+const navHelpers = new Function(`
+  const window = { location: { href: 'https://example.com/' } };
+  ${spaNormMatch[0]}
+  ${srcKeyMatch[0]}
+  ${diffSrcMatch[0]}
+  return { normalizeSpaUrlForReset, normalizeVideoSrcKey, isDifferentVideoSource };
+`)();
+
+// 40a. Non-YouTube SPA URL changes trigger reset while transient timestamp/anchor changes do NOT
+assert.notEqual(
+  navHelpers.normalizeSpaUrlForReset('https://dulo.foo/watch/tv/12345/1/1'),
+  navHelpers.normalizeSpaUrlForReset('https://dulo.foo/watch/tv/12345/1/2'),
+  'Switching episode pathname must trigger SPA reset'
+);
+assert.notEqual(
+  navHelpers.normalizeSpaUrlForReset('https://www.bilibili.com/video/BV1abc?p=1'),
+  navHelpers.normalizeSpaUrlForReset('https://www.bilibili.com/video/BV1abc?p=2'),
+  'Switching multi-part query param (?p=1 -> ?p=2) must trigger SPA reset'
+);
+assert.equal(
+  navHelpers.normalizeSpaUrlForReset('https://site.example/watch/99?t=45#comments'),
+  navHelpers.normalizeSpaUrlForReset('https://site.example/watch/99?t=180#player'),
+  'Updating playback timestamp (?t=) or non-route hash must NOT wipe active subtitles'
+);
+assert.notEqual(
+  navHelpers.normalizeSpaUrlForReset('https://spa.example/#/watch/ep1'),
+  navHelpers.normalizeSpaUrlForReset('https://spa.example/#/watch/ep2'),
+  'Hash-routed SPA episode switch (#/...) must trigger reset'
+);
+
+// 40b. In-place <video> source-change detector resets on new videos while preserving 720p->1080p quality switches
+assert.equal(
+  navHelpers.isDifferentVideoSource(
+    { srcKey: navHelpers.normalizeVideoSrcKey('https://cdn.example/ep1.mp4?token=aaa'), duration: 2700, lastTime: 120 },
+    { srcKey: navHelpers.normalizeVideoSrcKey('https://cdn.example/ep2.mp4?token=bbb'), duration: 2700, currentTime: 0 }
+  ),
+  true,
+  'Switching direct video file path must reset subtitles'
+);
+assert.equal(
+  navHelpers.isDifferentVideoSource(
+    { srcKey: navHelpers.normalizeVideoSrcKey('https://cdn.example/ep1.mp4?token=aaa'), duration: 2700, lastTime: 120 },
+    { srcKey: navHelpers.normalizeVideoSrcKey('https://cdn.example/ep1.mp4?token=zzz'), duration: 2700, currentTime: 120 }
+  ),
+  false,
+  'Refreshing signed CDN query token on the same video path must NOT wipe subtitles'
+);
+assert.equal(
+  navHelpers.isDifferentVideoSource(
+    { srcKey: 'blob:https://player.example/aaa', duration: 2700, lastTime: 300 },
+    { srcKey: 'blob:https://player.example/bbb', duration: 2950, currentTime: 0.2 }
+  ),
+  true,
+  'New blob source with different duration must reset subtitles'
+);
+assert.equal(
+  navHelpers.isDifferentVideoSource(
+    { srcKey: 'blob:https://player.example/aaa', duration: 2700, lastTime: 300 },
+    { srcKey: 'blob:https://player.example/bbb', duration: 2700, currentTime: 0.1 }
+  ),
+  true,
+  'New blob source restarting from t=0 (e.g. next episode of identical length) must reset subtitles'
+);
+assert.equal(
+  navHelpers.isDifferentVideoSource(
+    { srcKey: 'blob:https://player.example/aaa', duration: 2700, lastTime: 300 },
+    { srcKey: 'blob:https://player.example/bbb', duration: 2700.4, currentTime: 299.6 }
+  ),
+  false,
+  'Blob MediaSource rebuild at same timestamp & duration (720p->1080p quality switch) must preserve subtitles'
+);
+
+// 40c. Code contracts for bridge reset event & history hooks
+assert.ok(
+  bridgeCode40.includes("const EVENT_RESET = '__cuetap_reset__'") &&
+    bridgeCode40.includes('history.pushState = function') &&
+    bridgeCode40.includes('history.replaceState = function') &&
+    bridgeCode40.includes("isGenericNav: true"),
+  'page-bridge.js must hook history.pushState/replaceState, emit VIDEO_NAVIGATED for non-YouTube SPAs, and listen for __cuetap_reset__'
+);
+assert.ok(
+  overlayCode40.includes("video.addEventListener('emptied'") &&
+    overlayCode40.includes("video.addEventListener('loadstart'") &&
+    overlayCode40.includes('notifyBridgeClearCache()'),
+  'overlay.js must detect in-place video source switches and flush page-bridge cache'
+);
+
+console.log('✅ All 40 CueTap v1.9.1 store-release verification suites passed!');
 
 
 
