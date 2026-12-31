@@ -1079,11 +1079,14 @@
   async function scanVideoTracks(video) {
     if (!video) return;
 
-    // 2a. <track src="..."> elements
+    // 2a. <track src="..."> elements (skip metadata / chapters / thumbnails / descriptions)
     const trackEls = video.querySelectorAll('track[src]');
     for (const el of trackEls) {
+      const kind = String(el.kind || el.getAttribute('kind') || '').toLowerCase();
+      if (kind && kind !== 'subtitles' && kind !== 'captions') continue;
       const src = el.src;
       if (!src || tracksMap.has(`el:${src}`)) continue;
+      if (typeof Parser.isThumbnailTrackUrl === 'function' && Parser.isThumbnailTrackUrl(src)) continue;
       const resp = await sendRuntimeMessage({ type: 'FETCH_SUBTITLE_URL', url: src });
       if (resp?.ok && resp.text) {
         const cues = Parser.parseSubtitles(resp.text, src);
@@ -1122,16 +1125,26 @@
       }
     }
 
+    const isBadCue = (t) =>
+      typeof Parser.isNonDialogueCueText === 'function' ? Parser.isNonDialogueCueText(t) : false;
+
     const pullCues = () => {
       if (!tt.cues || !tt.cues.length) return;
       const cues = [];
+      let nonDialogue = 0;
+      let totalNonEmpty = 0;
       for (let i = 0; i < tt.cues.length; i++) {
         const c = tt.cues[i];
         const text = Parser.cleanCueText(c.text);
-        if (text) {
-          cues.push({ start: c.startTime, end: c.endTime, text });
+        if (!text) continue;
+        totalNonEmpty++;
+        if (isBadCue(text)) {
+          nonDialogue++;
+          continue;
         }
+        cues.push({ start: c.startTime, end: c.endTime, text });
       }
+      if (totalNonEmpty > 0 && nonDialogue / totalNonEmpty >= 0.35) return;
       if (cues.length) {
         registerTrack({
           id: `tt:${index}:${tt.label || tt.language}`,
@@ -1160,7 +1173,7 @@
           tt.activeCues && tt.activeCues.length
             ? Array.from(tt.activeCues)
                 .map((c) => Parser.cleanCueText(c.text))
-                .filter(Boolean)
+                .filter((t) => t && !isBadCue(t))
                 .join(' ')
             : '';
         if (liveText !== domFallbackText) {
@@ -1197,9 +1210,25 @@
       }
 
       const ignoreUiSel =
-        'button, a, input, select, textarea, h1, h2, h3, h4, article, header, footer, nav, figcaption, [role="heading"], [role="button"], [role="menu"], [role="menuitem"], [role="dialog"], .header-top, .player-surface, .vidy-controls-section, .ytp-chrome-bottom, .ytp-chrome-top, .vjs-control-bar, .jw-controls, .plyr__controls';
+        'button, a, input, select, textarea, ul, ol, li, h1, h2, h3, h4, article, header, footer, nav, figcaption, [role="heading"], [role="button"], [role="menu"], [role="menuitem"], [role="option"], [role="listbox"], [role="dialog"], .header-top, .player-surface, .vidy-controls-section, .ytp-chrome-bottom, .ytp-chrome-top, .vjs-control-bar, .jw-controls, .plyr__controls';
+      const interactiveChildSel =
+        'button, a, input, select, textarea, ul, ol, li, [role="menu"], [role="menuitem"], [role="option"], [role="radio"], [role="checkbox"], [role="switch"], [role="slider"], [role="listbox"]';
+      const uiChromeClassRe =
+        /(?:^|[\s_-])(menu|menus|popup|popover|modal|dialog|panel|drawer|settings?|controls?|toolbar|menubar|dropdown|picker|options?|selector|upload|customiz|toggle|switch|tabs?|btn|button|tooltip|badge|header|footer|nav|sidebar|list|item|track-list)(?:$|[\s_-])/i;
       const explicitCaptionSel =
         '.ytp-caption-segment, .jw-text-track-cue, .jw-captions-text, .vjs-text-track-cue, .art-subtitle, .plyr__caption, .shaka-text-container span, .player-timedtext-text-container, .dss-subtitle-renderer-cue, .atvwebplayersdk-captions-text, [data-testid="caption_renderer"], [data-purpose="captions-cue-text"], .dplayer-subtitle, .vidy-cue, .vidy-captions, .vtt-cue';
+      const hasUiChromeAncestor = (el) => {
+        let cur = el;
+        let depth = 0;
+        while (cur && cur !== container && cur !== document.body && depth < 5) {
+          const cls = typeof cur.className === 'string' ? cur.className : '';
+          const id = typeof cur.id === 'string' ? cur.id : '';
+          if (uiChromeClassRe.test(cls) || uiChromeClassRe.test(id)) return true;
+          cur = cur.parentElement;
+          depth++;
+        }
+        return false;
+      };
       const vRect = activeVideo ? activeVideo.getBoundingClientRect() : null;
       const nodes = container.querySelectorAll(DOM_CAPTION_QUERY);
       const pieces = [];
@@ -1207,26 +1236,43 @@
         if (!node || node.id === HOST_ID) continue;
         if (node.closest && node.closest(`#${HOST_ID}`)) continue;
         if ((node.matches && node.matches(ignoreUiSel)) || (node.closest && node.closest(ignoreUiSel))) continue;
+        if (node.querySelector && node.querySelector(interactiveChildSel)) continue;
+        if (node.getAttribute && node.getAttribute('aria-hidden') === 'true') continue;
+
+        // Skip hidden player menus/panels (still allow elements hidden by CueTap itself)
+        const hiddenByUs = Boolean(node.hasAttribute && node.hasAttribute(NATIVE_CAPTION_ATTR));
+        try {
+          const cs = window.getComputedStyle(node);
+          if (cs.display === 'none') continue;
+          if (!hiddenByUs && (cs.visibility === 'hidden' || Number(cs.opacity) === 0)) continue;
+        } catch {
+          // Ignore
+        }
+
         const isExplicit = Boolean(node.matches && node.matches(explicitCaptionSel));
-        if (!isExplicit && vRect && vRect.width > 0 && vRect.height > 0) {
-          const nr = node.getBoundingClientRect();
-          if (
-            nr.width <= 0 ||
-            nr.height <= 0 ||
-            nr.bottom < vRect.top - 12 ||
-            nr.top > vRect.bottom + 12 ||
-            nr.right < vRect.left - 12 ||
-            nr.left > vRect.right + 12
-          ) {
-            continue;
+        if (!isExplicit) {
+          if (node.childElementCount > 4) continue;
+          if (hasUiChromeAncestor(node)) continue;
+          if (vRect && vRect.width > 0 && vRect.height > 0) {
+            const nr = node.getBoundingClientRect();
+            if (
+              nr.width <= 0 ||
+              nr.height <= 0 ||
+              nr.bottom < vRect.top - 12 ||
+              nr.top > vRect.bottom + 12 ||
+              nr.right < vRect.left - 12 ||
+              nr.left > vRect.right + 12
+            ) {
+              continue;
+            }
           }
         }
         const txt = Parser.cleanCueText(node.textContent || '');
-        if (txt && txt.length <= 280) {
-          markDetectedNativeCaptionNode(node);
-          if (!pieces.includes(txt)) {
-            pieces.push(txt);
-          }
+        if (!txt || txt.length > 280) continue;
+        if (typeof Parser.isLikelyPlayerUiText === 'function' && Parser.isLikelyPlayerUiText(txt)) continue;
+        markDetectedNativeCaptionNode(node);
+        if (!pieces.includes(txt)) {
+          pieces.push(txt);
         }
       }
       const combined = pieces.join(' ').trim();
@@ -4874,12 +4920,27 @@
       ui.popover.appendChild(rowsWrap);
     }
 
-    if (!g.aiPowered && g.freeHint) {
+    const hasDetailedContent =
+      Boolean(spans.length) || hasRows || Boolean(g.coreSummary);
+    if (g.aiPowered && !hasDetailedContent) {
+      const diagBox = createEl('div', 'lg-gr-free-card');
+      const isLegacySw = g.schemaVersion !== 2;
+      const msg = isLegacySw
+        ? '偵測到擴充背景程式仍為舊版格式，請到瀏覽器「擴充功能管理頁」對 CueTap 點一次「重新載入 ↻」，再按 F5 重整影片頁即可看到完整精講內容。'
+        : 'AI 本次僅回傳了譯文、略過了詳細拆解欄位，請點下方重試或於側欄切換模型（建議 Groq openai/gpt-oss-20b 或 Gemini Flash）。';
+      diagBox.appendChild(createEl('div', '', msg));
+      const retryBtn = createEl('button', 'lg-expr-save', '↻ 重新解析');
+      retryBtn.type = 'button';
+      retryBtn.style.marginTop = '8px';
+      retryBtn.addEventListener('click', () => openGrammarPopover(sentence, { bypassCache: true }));
+      diagBox.appendChild(retryBtn);
+      ui.popover.appendChild(diagBox);
+    } else if (!g.aiPowered && g.freeHint) {
       ui.popover.appendChild(createEl('div', 'lg-gr-free-card', g.freeHint));
     }
   }
 
-  async function openGrammarPopover(sentence) {
+  async function openGrammarPopover(sentence, opts = {}) {
     if (!ui?.popover) return;
     if (ui.moreMenu) {
       ui.moreMenu.classList.add('hidden');
@@ -4892,6 +4953,9 @@
 
     const langHint = getGrammarLangHint();
     const cacheKey = `${settings.aiProvider || 'free'}|${langHint}|${settings.targetLang || 'zh-TW'}|${sentence}`;
+    if (opts.bypassCache) {
+      grammarCache.delete(cacheKey);
+    }
     const cached = grammarCache.get(cacheKey);
     if (cached) {
       renderGrammarCardContent(sentence, cached);
@@ -4929,14 +4993,19 @@
       return;
     }
 
-    if (resp.result.aiPowered) {
-      grammarCache.set(cacheKey, resp.result);
+    const r = resp.result;
+    const isRichV2 =
+      r.aiPowered &&
+      r.schemaVersion === 2 &&
+      (Boolean(r.spans?.length) || Boolean(r.coachTip) || Boolean(r.paraphrases?.length) || Boolean(r.speakAlong?.length));
+    if (isRichV2) {
+      grammarCache.set(cacheKey, r);
       if (grammarCache.size > 60) {
         const oldest = grammarCache.keys().next().value;
         grammarCache.delete(oldest);
       }
     }
-    renderGrammarCardContent(sentence, resp.result);
+    renderGrammarCardContent(sentence, r);
   }
 
   // --- Download Bilingual Subtitles ---

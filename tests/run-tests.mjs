@@ -896,7 +896,7 @@ assert.ok(
     swCode31.includes('coachTip') &&
     swCode31.includes('paraphrases') &&
     swCode31.includes('speakAlong') &&
-    swCode31.includes('isJapanese && Array.isArray(ai.wordByWord)'),
+    swCode31.includes('const wordByWord = isJapanese'),
   'service-worker.js handleAnalyzeGrammar must emit spans/coreSummary/coachTip/paraphrases/speakAlong and restrict wordByWord to Japanese sentences'
 );
 assert.ok(
@@ -946,7 +946,78 @@ const jaAligned = buildSegmentsFn('実は昨日からずっと気になってた
 ]);
 assert.equal(jaAligned.map((s) => s.text).join(''), '実は昨日からずっと気になってたんだけど、聞いてもいい？', 'Japanese segments must concatenate with zero injected spaces');
 
-console.log('✅ All 33 CueTap v1.8.0 store-release verification suites passed!');
+// 34. v1.8.1 Strict JSON Schema builders & resilient normalizeGrammarPayload (unwrap nested objects, snake_case, synonyms)
+const schemaMatch = swCode31.match(/function buildGrammarJsonSchemas[\s\S]*?\n\}/);
+const normMatch = swCode31.match(/function normalizeGrammarPayload[\s\S]*?\n\}/);
+assert.ok(schemaMatch && normMatch, 'buildGrammarJsonSchemas and normalizeGrammarPayload must exist in service-worker.js');
+const buildSchemasFn = new Function(`return (${schemaMatch[0]});`)();
+const normPayloadFn = new Function(`return (${normMatch[0]});`)();
+
+const enSchemas = buildSchemasFn(false);
+assert.ok(enSchemas.jsonSchema.required.includes('spans') && !enSchemas.jsonSchema.required.includes('wordByWord'), 'English JSON schema must require spans and omit wordByWord');
+assert.equal(enSchemas.geminiSchema.type, 'OBJECT', 'Gemini schema must use uppercase OBJECT type');
+const jaSchemas = buildSchemasFn(true);
+assert.ok(jaSchemas.jsonSchema.required.includes('wordByWord'), 'Japanese JSON schema must require wordByWord');
+
+const messyWrapped = {
+  analysis: {
+    translation: 'Roy，我們最好通知別人。',
+    register: '日常口語 · 緊張提醒',
+    cefr: 'B1',
+    core_summary: 'we better alert someone → 我們最好通知別人',
+    coach_tip: '口語中常把 had better 省略成 better。',
+    chunks: [
+      { segment: 'we better alert someone', role: 'core', role_label: '核心主幹', expression: 'had better', gloss: '最好', explanation: '口語省略 had。' }
+    ],
+    alternatives: [{ style: '較正式', sentence: 'We should inform someone about this.' }],
+    examples: [{ sentence: 'You better get going.', translation: '你最好出發了。' }]
+  }
+};
+const normalizedMessy = normPayloadFn(messyWrapped, '- Roy, we better alert someone about this.', false);
+assert.equal(normalizedMessy.schemaVersion, 2, 'Normalized payload must include schemaVersion 2');
+assert.equal(normalizedMessy.tone, '日常口語 · 緊張提醒');
+assert.equal(normalizedMessy.level, 'B1');
+assert.equal(normalizedMessy.spans.length, 1);
+assert.equal(normalizedMessy.spans[0].phrase, 'had better');
+assert.equal(normalizedMessy.paraphrases.length, 1);
+assert.equal(normalizedMessy.speakAlong.length, 1);
+assert.ok(
+  overlayCode31.includes('g.schemaVersion !== 2') && overlayCode31.includes('bypassCache: true'),
+  'overlay.js must detect stale service worker / hollow payload and expose a retry button'
+);
+
+// 35. v1.8.1 Reject WebVTT thumbnail sprites (e.g. p_0.jpg#xywh=...) & player subtitle settings menu UI text (e.g. Press4TV)
+const spriteVtt = `WEBVTT
+
+00:00:00.000 --> 00:00:05.000
+p_0.jpg#xywh=0,0,150,84
+
+00:24:45.000 --> 00:24:50.000
+p_0.jpg#xywh=1350,756,150,84
+`;
+assert.equal(Parser.parseSubtitles(spriteVtt, 'https://cdn.example.com/v1/thumb.vtt').length, 0, 'Thumbnail sprite VTT must parse to 0 cues');
+assert.equal(Parser.parseSubtitles(spriteVtt, 'https://cdn.example.com/p_sprite.vtt').length, 0, 'Sprite VTT regardless of URL must be rejected by cue inspection');
+assert.equal(Parser.isNonDialogueCueText('p_0.jpg#xywh=1350,756,150,84'), true, '#xywh sprite cue must be flagged non-dialogue');
+assert.equal(Parser.isNonDialogueCueText('https://cdn.site.com/thumbs/001.webp'), true, 'Standalone image URL cue must be flagged non-dialogue');
+assert.equal(Parser.isNonDialogueCueText('Roy, we better alert someone about this.'), false, 'Normal English dialogue must not be flagged non-dialogue');
+
+const press4MenuText =
+  'SubtitlesCustomizeOffUpload subtitle fileSync subtitle to audioArabicCzechEnglishFrenchGermanItalianPolishPortugueseSlovakSpanishTurkish';
+assert.equal(Parser.isLikelyPlayerUiText(press4MenuText), true, 'Press4TV subtitle settings menu text must be rejected');
+assert.equal(Parser.isLikelyPlayerUiText('English French German Spanish Italian'), true, '4+ language list must be rejected as UI menu');
+assert.equal(Parser.isLikelyPlayerUiText('I speak English, French, and Spanish.'), false, 'Normal dialogue mentioning 3 languages must NOT be rejected');
+
+const pageBridgeCode35 = fs.readFileSync(path.join(ROOT, 'content/page-bridge.js'), 'utf8');
+assert.ok(
+  pageBridgeCode35.includes('looksLikeThumbnailSpriteVtt') &&
+    pageBridgeCode35.includes('isThumbnailVttUrl') &&
+    overlayCode31.includes("kind !== 'subtitles' && kind !== 'captions'") &&
+    overlayCode31.includes('interactiveChildSel') &&
+    overlayCode31.includes('isLikelyPlayerUiText'),
+  'page-bridge.js and overlay.js must block thumbnail VTTs, metadata <track>s, and player subtitle menus'
+);
+
+console.log('✅ All 35 CueTap v1.8.1 store-release verification suites passed!');
 
 
 

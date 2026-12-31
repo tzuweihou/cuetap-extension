@@ -406,9 +406,19 @@ function hasAiConfigured(settings) {
   );
 }
 
-async function callOpenAICompatibleJson({ baseUrl, apiKey, model, prompt, providerLabel = 'OpenAI' }) {
+async function callOpenAICompatibleJson({
+  baseUrl,
+  apiKey,
+  model,
+  prompt,
+  providerLabel = 'OpenAI',
+  jsonSchema = null,
+  maxTokens = 1800
+}) {
   const base = String(baseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '');
-  const send = async (useJsonFormat) => {
+  const isGroqGptOss = providerLabel === 'Groq' && /gpt-oss/i.test(String(model || ''));
+
+  const send = async (mode) => {
     const body = {
       model,
       temperature: 0.2,
@@ -417,7 +427,23 @@ async function callOpenAICompatibleJson({ baseUrl, apiKey, model, prompt, provid
         { role: 'user', content: prompt }
       ]
     };
-    if (useJsonFormat) {
+    if (mode !== 'plain') {
+      body.max_completion_tokens = maxTokens;
+    }
+    if (mode === 'schema' && jsonSchema) {
+      body.response_format = {
+        type: 'json_schema',
+        json_schema: {
+          name: 'cuetap_response',
+          strict: true,
+          schema: jsonSchema
+        }
+      };
+      if (isGroqGptOss) body.reasoning_effort = 'low';
+    } else if (mode === 'json') {
+      body.response_format = { type: 'json_object' };
+      if (isGroqGptOss) body.reasoning_effort = 'low';
+    } else if (mode === 'json_basic') {
       body.response_format = { type: 'json_object' };
     }
     return fetch(`${base}/chat/completions`, {
@@ -430,10 +456,11 @@ async function callOpenAICompatibleJson({ baseUrl, apiKey, model, prompt, provid
     });
   };
 
-  let resp = await send(true);
-  if (resp.status === 400) {
-    // Some OpenAI-compatible models (e.g. OpenRouter free models) reject response_format
-    resp = await send(false);
+  const modes = jsonSchema ? ['schema', 'json', 'json_basic', 'plain'] : ['json', 'json_basic', 'plain'];
+  let resp = null;
+  for (const mode of modes) {
+    resp = await send(mode);
+    if (resp.status !== 400) break;
   }
   if (!resp.ok) {
     const errText = await resp.text();
@@ -444,26 +471,45 @@ async function callOpenAICompatibleJson({ baseUrl, apiKey, model, prompt, provid
   return extractJsonObject(text);
 }
 
-async function callAIJson(prompt, settings) {
+async function callAIJson(prompt, settings, options = {}) {
+  const { jsonSchema = null, geminiSchema = null, maxTokens = 1800 } = options || {};
+
   if (settings.aiProvider === 'gemini' && settings.geminiApiKey) {
     const model = settings.geminiModel || 'gemini-3.5-flash-lite';
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(settings.geminiApiKey.trim())}`;
-    const resp = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: {
-          responseMimeType: 'application/json'
-        }
-      })
-    });
+    const sendGemini = async (withSchema) => {
+      const generationConfig = {
+        responseMimeType: 'application/json',
+        temperature: 0.2,
+        maxOutputTokens: maxTokens
+      };
+      if (withSchema && geminiSchema) {
+        generationConfig.responseSchema = geminiSchema;
+      }
+      return fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig
+        })
+      });
+    };
+    let resp = await sendGemini(Boolean(geminiSchema));
+    if (resp.status === 400 && geminiSchema) {
+      resp = await sendGemini(false);
+    }
     if (!resp.ok) {
       const errText = await resp.text();
       throw new Error(`Gemini API ${resp.status}: ${errText.slice(0, 160)}`);
     }
     const json = await resp.json();
-    const text = json?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+    const parts = json?.candidates?.[0]?.content?.parts || [];
+    const nonThoughtText = parts
+      .filter((p) => p && !p.thought && typeof p.text === 'string')
+      .map((p) => p.text)
+      .join('\n');
+    const text = nonThoughtText || parts.map((p) => (p && typeof p.text === 'string' ? p.text : '')).join('\n');
     return extractJsonObject(text);
   }
 
@@ -473,7 +519,9 @@ async function callAIJson(prompt, settings) {
       apiKey: settings.groqApiKey,
       model: settings.groqModel || 'openai/gpt-oss-20b',
       prompt,
-      providerLabel: 'Groq'
+      providerLabel: 'Groq',
+      jsonSchema,
+      maxTokens
     });
   }
 
@@ -483,7 +531,9 @@ async function callAIJson(prompt, settings) {
       apiKey: settings.openaiApiKey,
       model: settings.openaiModel || 'gpt-4o-mini',
       prompt,
-      providerLabel: 'OpenAI'
+      providerLabel: 'OpenAI',
+      jsonSchema,
+      maxTokens
     });
   }
 
@@ -706,6 +756,256 @@ function isJapaneseSentence(sentence, sourceLang = '') {
   return false;
 }
 
+function buildGrammarJsonSchemas(isJapanese) {
+  const spanProps = {
+    text: { type: 'string' },
+    type: { type: 'string', enum: ['core', 'expr', 'mod'] },
+    label: { type: 'string' },
+    phrase: { type: 'string' },
+    meaning: { type: 'string' },
+    detail: { type: 'string' }
+  };
+  const baseProps = {
+    translation: { type: 'string' },
+    tone: { type: 'string' },
+    level: { type: 'string' },
+    coreSummary: { type: 'string' },
+    coachTip: { type: 'string' },
+    spans: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: spanProps,
+        required: ['text', 'type', 'label', 'phrase', 'meaning', 'detail'],
+        additionalProperties: false
+      }
+    },
+    paraphrases: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          tag: { type: 'string' },
+          text: { type: 'string' }
+        },
+        required: ['tag', 'text'],
+        additionalProperties: false
+      }
+    },
+    speakAlong: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          orig: { type: 'string' },
+          trans: { type: 'string' }
+        },
+        required: ['orig', 'trans'],
+        additionalProperties: false
+      }
+    }
+  };
+  const baseRequired = [
+    'translation',
+    'tone',
+    'level',
+    'coreSummary',
+    'coachTip',
+    'spans',
+    'paraphrases',
+    'speakAlong'
+  ];
+
+  if (isJapanese) {
+    baseProps.wordByWord = {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          word: { type: 'string' },
+          reading: { type: 'string' },
+          pos: { type: 'string' },
+          meaning: { type: 'string' }
+        },
+        required: ['word', 'reading', 'pos', 'meaning'],
+        additionalProperties: false
+      }
+    };
+    baseRequired.push('wordByWord');
+  }
+
+  const jsonSchema = {
+    type: 'object',
+    properties: baseProps,
+    required: baseRequired,
+    additionalProperties: false
+  };
+
+  // Gemini responseSchema uses uppercase types and disallows additionalProperties
+  const toGemini = (node) => {
+    if (!node || typeof node !== 'object') return node;
+    const out = {};
+    if (node.type) out.type = String(node.type).toUpperCase();
+    if (Array.isArray(node.enum)) out.enum = node.enum;
+    if (Array.isArray(node.required)) out.required = node.required;
+    if (node.items) out.items = toGemini(node.items);
+    if (node.properties) {
+      out.properties = {};
+      for (const [k, v] of Object.entries(node.properties)) {
+        out.properties[k] = toGemini(v);
+      }
+    }
+    return out;
+  };
+
+  return { jsonSchema, geminiSchema: toGemini(jsonSchema) };
+}
+
+function normalizeGrammarPayload(rawAi, sentence, isJapanese) {
+  if (!rawAi || typeof rawAi !== 'object') return null;
+
+  // Unwrap nested wrapper objects some models emit (e.g. { analysis: {...} } or { result: {...} })
+  let ai = rawAi;
+  const wrapperKeys = ['analysis', 'result', 'data', 'grammar', 'response', 'sentence_analysis'];
+  for (const wk of wrapperKeys) {
+    if (ai[wk] && typeof ai[wk] === 'object' && !Array.isArray(ai[wk])) {
+      ai = { ...ai, ...ai[wk] };
+      break;
+    }
+  }
+  const topKeys = Object.keys(ai);
+  if (topKeys.length === 1 && ai[topKeys[0]] && typeof ai[topKeys[0]] === 'object' && !Array.isArray(ai[topKeys[0]])) {
+    ai = ai[topKeys[0]];
+  }
+
+  const pickStr = (...vals) => {
+    for (const v of vals) {
+      if (typeof v === 'string' && v.trim()) return v.trim();
+    }
+    return '';
+  };
+
+  const validTypes = new Set(['core', 'expr', 'mod']);
+  const rawSpans = Array.isArray(ai.spans)
+    ? ai.spans
+    : Array.isArray(ai.chunks)
+      ? ai.chunks
+      : Array.isArray(ai.segments)
+        ? ai.segments
+        : Array.isArray(ai.parts)
+          ? ai.parts
+          : [];
+
+  const spans = rawSpans
+    .filter((s) => s && pickStr(s.text, s.segment, s.chunk, s.part))
+    .slice(0, 5)
+    .map((s) => {
+      const rawType = pickStr(s.type, s.role, s.category).toLowerCase();
+      const type = validTypes.has(rawType)
+        ? rawType
+        : /expr|phrase|idiom/.test(rawType)
+          ? 'expr'
+          : /mod|clause|time|adj|adv/.test(rawType)
+            ? 'mod'
+            : 'core';
+      const text = pickStr(s.text, s.segment, s.chunk, s.part);
+      return {
+        text,
+        type,
+        label:
+          pickStr(s.label, s.roleLabel, s.role_label).slice(0, 12) ||
+          (type === 'core' ? '核心主幹' : type === 'expr' ? '道地片語' : '語境補充'),
+        phrase: pickStr(s.phrase, s.expression, s.keyword, text).slice(0, 60),
+        meaning: pickStr(s.meaning, s.gloss, s.translation).slice(0, 60),
+        detail: pickStr(s.detail, s.note, s.explanation, s.usage).slice(0, 160)
+      };
+    });
+
+  const rawParas = Array.isArray(ai.paraphrases)
+    ? ai.paraphrases
+    : Array.isArray(ai.alternatives)
+      ? ai.alternatives
+      : Array.isArray(ai.rephrases)
+        ? ai.rephrases
+        : [];
+  const paraphrases = rawParas
+    .filter((p) => p && (typeof p === 'string' ? p.trim() : pickStr(p.text, p.sentence, p.phrase, p.orig)))
+    .slice(0, 2)
+    .map((p) =>
+      typeof p === 'string'
+        ? { tag: '換句說', text: p.trim().slice(0, 160) }
+        : {
+            tag: pickStr(p.tag, p.style, p.label, p.tone, '換句說').slice(0, 10),
+            text: pickStr(p.text, p.sentence, p.phrase, p.orig).slice(0, 160)
+          }
+    );
+
+  const rawSpeak = Array.isArray(ai.speakAlong)
+    ? ai.speakAlong
+    : Array.isArray(ai.speak_along)
+      ? ai.speak_along
+      : Array.isArray(ai.examples)
+        ? ai.examples
+        : Array.isArray(ai.practice)
+          ? ai.practice
+          : [];
+  const speakAlong = rawSpeak
+    .filter((ex) => ex && pickStr(ex.orig, ex.text, ex.sentence, ex.en, ex.example))
+    .slice(0, 2)
+    .map((ex) => ({
+      orig: pickStr(ex.orig, ex.text, ex.sentence, ex.en, ex.example).slice(0, 160),
+      trans: pickStr(ex.trans, ex.translation, ex.zh, ex.meaning).slice(0, 160)
+    }));
+
+  const rawWbw = Array.isArray(ai.wordByWord)
+    ? ai.wordByWord
+    : Array.isArray(ai.word_by_word)
+      ? ai.word_by_word
+      : Array.isArray(ai.tokens)
+        ? ai.tokens
+        : [];
+  const wordByWord = isJapanese
+    ? rawWbw
+        .filter((w) => w && pickStr(w.word, w.surface, w.token))
+        .slice(0, 24)
+        .map((w) => {
+          const word = pickStr(w.word, w.surface, w.token);
+          const reading = pickStr(w.reading, w.furigana, w.kana).slice(0, 24);
+          return {
+            word,
+            reading: reading && reading !== word ? reading : '',
+            pos: pickStr(w.pos, w.partOfSpeech, w.part_of_speech).slice(0, 10),
+            meaning: pickStr(w.meaning, w.gloss).slice(0, 32)
+          };
+        })
+    : [];
+
+  const translation = pickStr(ai.translation, ai.translated, ai.zh);
+  const tone = pickStr(ai.tone, ai.register, ai.style).slice(0, 24);
+  const level = pickStr(ai.level, ai.cefr, ai.jlpt).slice(0, 12);
+  const coreSummary = pickStr(ai.coreSummary, ai.core_summary, ai.skeleton, ai.core).slice(0, 140);
+  const coachTip = pickStr(ai.coachTip, ai.coach_tip, ai.nuance, ai.tip, ai.summary).slice(0, 280);
+
+  if (!translation && !spans.length && !coachTip && !paraphrases.length && !speakAlong.length && !wordByWord.length) {
+    return null;
+  }
+
+  return {
+    schemaVersion: 2,
+    aiPowered: true,
+    isJapanese,
+    translation,
+    tone,
+    level,
+    coreSummary,
+    coachTip,
+    spans,
+    paraphrases,
+    speakAlong,
+    wordByWord
+  };
+}
+
 async function handleAnalyzeGrammar(payload) {
   const settings = await getSettings();
   const sentence = String(payload.sentence || '').trim();
@@ -720,109 +1020,72 @@ async function handleAnalyzeGrammar(payload) {
   if (hasAI) {
     try {
       const jpRule = isJapanese
-        ? `\n7. "wordByWord": Because this is a Japanese sentence without word spaces, break it into morphological tokens in order (skip pure punctuation). Each token has "word" (exact surface form), "reading" (hiragana reading if it contains kanji, else ""), "pos" (1–2 char POS in ${targetLang}, e.g. 名/動/助/副/形/接), and "meaning" (very short meaning or particle function in ${targetLang}).`
+        ? `\n7. "wordByWord": Break the Japanese sentence into morphological tokens (skip pure punctuation): word, reading (hiragana if kanji else ""), pos (1–2 chars in ${targetLang}: 名/動/助/副/形/接), meaning (very short in ${targetLang}).`
         : '';
-      const jpSchema = isJapanese
-        ? `,\n  "wordByWord": [{"word": "surface token", "reading": "hiragana if kanji else empty", "pos": "動", "meaning": "concise meaning"}]`
+      const jpExample = isJapanese
+        ? `,\n  "wordByWord": [{"word": "実は", "reading": "じつは", "pos": "副", "meaning": "其實"}]`
         : '';
-      const prompt = `You are a sharp, warm native-level movie/video language coach (like Speak, Cake & Mirinae). Analyze this subtitle line so a learner truly grasps its feel and can speak with it right away. NEVER write dry textbook formulas like "S + V + O".
+      const prompt = `You are a sharp, warm native-level movie/video language coach (like Speak, Cake & Mirinae). Analyze this subtitle line so a learner grasps its nuance and can speak with it right away. NEVER write dry textbook formulas like "S + V + O".
 Sentence: "${sentence}"
 Explanation language: ${targetLang}.
-Rules:
-1. "tone": Short 4–12 char register & vibe label in ${targetLang} (e.g. "美式口語 · 坦白歉意", "日常口語 · 委婉試探").
-2. "spans": Partition the ENTIRE sentence from start to finish into 1–4 contiguous substrings (keep exact spelling & punctuation from the sentence). Mark the main clause/verb backbone as type "core" (at least 1 "core" span), idioms/phrasal verbs/expressions as "expr", and time/condition/modifiers as "mod". For each span give: "text" (exact substring), "type" ("core"|"expr"|"mod"), "label" (2–4 chars in ${targetLang}, e.g. 核心主幹/道地片語/時間補充/口語緩衝), "phrase" (short reusable expression worth saving as flashcard), "meaning" (concise meaning in ${targetLang}), "detail" (1 practical, friendly sentence in ${targetLang}).
-3. "coreSummary": 1 short line showing the bare core skeleton → plain meaning in ${targetLang} (e.g. "it slipped my mind → 我一時忘了").
-4. "coachTip": 1–2 friendly sentences in ${targetLang} explaining WHY a native speaker phrases it this way (subtext, tone, and naturally mention any spoken contraction/linking like gonna/wanna/〜てた if present).
-5. "paraphrases": 1–2 natural alternative ways to say the SAME sentence in the original language, each with a 2–4 char "tag" in ${targetLang} (e.g. "更隨性", "較禮貌") and "text".
-6. "speakAlong": 1–2 fresh, practical daily-life sentences reusing the key expression, with "orig" (original language) and "trans" (${targetLang}).${jpRule}
-Return strict JSON only:
+ALL fields below are REQUIRED and MUST be filled with concrete, helpful content:
+1. "translation": Natural idiomatic translation in ${targetLang}.
+2. "tone": Short 4–12 char register & vibe label in ${targetLang} (e.g. "美式口語 · 坦白歉意").
+3. "level": Overall CEFR/JLPT/TOPIK/HSK level (e.g. "B1" or "N3").
+4. "spans": Partition the ENTIRE sentence into 2–4 contiguous substrings (1–2 for very short lines; keep exact spelling from Sentence). Include at least 1 "core" (main clause/verb backbone), plus "expr" (idiom/phrasal verb/expression) and/or "mod" (time/condition/modifier). Each span needs: text, type ("core"|"expr"|"mod"), label (2–4 chars in ${targetLang}), phrase (short saveable expression), meaning (concise meaning in ${targetLang}), detail (1 practical friendly sentence in ${targetLang}).
+5. "coreSummary": 1 short line showing bare core → plain meaning in ${targetLang}.
+6. "coachTip": 1–2 friendly sentences in ${targetLang} explaining WHY a native speaker says it this way (tone, subtext, and spoken contractions/linking like gonna/better/〜てた if any).
+7. "paraphrases": 2 natural alternative ways to say the SAME sentence in the original language, each with a 2–4 char "tag" (e.g. "更隨性", "較禮貌") and "text".
+8. "speakAlong": 2 fresh daily-life sentences reusing the key expression, with "orig" (original language) and "trans" (${targetLang}).${jpRule}
+
+Example JSON format (follow these exact key names):
 {
-  "translation": "natural idiomatic translation in ${targetLang}",
-  "tone": "美式口語 · 語氣",
-  "level": "CEFR/JLPT/TOPIK/HSK e.g. B1 or N3",
-  "coreSummary": "bare core → plain meaning in ${targetLang}",
-  "coachTip": "1–2 natural sentences of native nuance in ${targetLang}",
-  "spans": [{"text": "exact substring", "type": "core", "label": "核心主幹", "phrase": "reusable phrase", "meaning": "concise meaning", "detail": "1 concise practical sentence"}],
-  "paraphrases": [{"tag": "更隨性", "text": "alternative sentence in original language"}],
-  "speakAlong": [{"orig": "daily example sentence", "trans": "translation in ${targetLang}"}]${jpSchema}
-}`;
-      const ai = await callAIJson(prompt, settings);
-      if (ai && (ai.translation || ai.spans || ai.coachTip || ai.wordByWord)) {
-        const validTypes = new Set(['core', 'expr', 'mod']);
-        const spans = Array.isArray(ai.spans)
-          ? ai.spans
-              .filter((s) => s && String(s.text || '').trim())
-              .slice(0, 5)
-              .map((s) => {
-                const rawType = String(s.type || '').toLowerCase();
-                const type = validTypes.has(rawType)
-                  ? rawType
-                  : rawType === 'phrase'
-                    ? 'expr'
-                    : rawType === 'clause' || rawType === 'modifier'
-                      ? 'mod'
-                      : 'core';
-                const text = String(s.text).trim();
-                return {
-                  text,
-                  type,
-                  label: String(s.label || '').trim().slice(0, 12) || (type === 'core' ? '核心主幹' : type === 'expr' ? '道地片語' : '語境補充'),
-                  phrase: String(s.phrase || text).trim().slice(0, 60),
-                  meaning: String(s.meaning || '').trim().slice(0, 60),
-                  detail: String(s.detail || '').trim().slice(0, 160)
-                };
-              })
-          : [];
-        const paraphrases = Array.isArray(ai.paraphrases)
-          ? ai.paraphrases
-              .filter((p) => p && String(p.text || '').trim())
-              .slice(0, 2)
-              .map((p) => ({
-                tag: String(p.tag || '換句說').trim().slice(0, 10),
-                text: String(p.text).trim().slice(0, 160)
-              }))
-          : [];
-        const speakAlong = Array.isArray(ai.speakAlong)
-          ? ai.speakAlong
-              .filter((ex) => ex && String(ex.orig || '').trim())
-              .slice(0, 2)
-              .map((ex) => ({
-                orig: String(ex.orig).trim().slice(0, 160),
-                trans: String(ex.trans || '').trim().slice(0, 160)
-              }))
-          : [];
-        const wordByWord =
-          isJapanese && Array.isArray(ai.wordByWord)
-            ? ai.wordByWord
-                .filter((w) => w && String(w.word || '').trim())
-                .slice(0, 24)
-                .map((w) => {
-                  const word = String(w.word).trim();
-                  const reading = String(w.reading || '').trim().slice(0, 24);
-                  return {
-                    word,
-                    reading: reading && reading !== word ? reading : '',
-                    pos: String(w.pos || '').trim().slice(0, 10),
-                    meaning: String(w.meaning || '').trim().slice(0, 32)
-                  };
-                })
-            : [];
-        return {
-          aiPowered: true,
-          isJapanese,
-          translation: String(ai.translation || '').trim(),
-          tone: String(ai.tone || '').trim().slice(0, 24),
-          level: String(ai.level || '').trim().slice(0, 12),
-          coreSummary: String(ai.coreSummary || '').trim().slice(0, 140),
-          coachTip: String(ai.coachTip || '').trim().slice(0, 280),
-          spans,
-          paraphrases,
-          speakAlong,
-          wordByWord
-        };
+  "translation": "老實說，在你提起之前我完全忘了。",
+  "tone": "美式口語 · 坦白歉意",
+  "level": "B1",
+  "coreSummary": "it slipped my mind → 這件事從我腦海溜走了（我一時忘了）",
+  "coachTip": "用 I'm not gonna lie 先展現坦誠，再用 it slipped my mind 柔和承認忘記，比直說 I forgot 更自然。",
+  "spans": [
+    {"text": "I'm not gonna lie,", "type": "expr", "label": "口語緩衝", "phrase": "not gonna lie", "meaning": "老實說", "detail": "輕鬆引出真心話的口語開場白。"},
+    {"text": "it totally slipped my mind", "type": "core", "label": "核心主幹", "phrase": "slip one's mind", "meaning": "一時忘記", "detail": "用 it 當主詞淡化沒放在心上的尷尬感。"}
+  ],
+  "paraphrases": [
+    {"tag": "更隨性", "text": "Honestly, I completely spaced out on that."},
+    {"tag": "較禮貌", "text": "To be honest, it escaped me until you mentioned it."}
+  ],
+  "speakAlong": [
+    {"orig": "Sorry, your birthday totally slipped my mind!", "trans": "抱歉，我一時完全忘了你的生日！"},
+    {"orig": "I'm glad you brought it up before the meeting.", "trans": "還好你在開會前先提起了這件事。"}
+  ]${jpExample}
+}
+Return ONLY valid JSON for the Sentence above.`;
+
+      const { jsonSchema, geminiSchema } = buildGrammarJsonSchemas(isJapanese);
+      const ai = await callAIJson(prompt, settings, { jsonSchema, geminiSchema, maxTokens: 1800 });
+      let normalized = normalizeGrammarPayload(ai, sentence, isJapanese);
+
+      const isHollow = (res) =>
+        !res || (!res.spans.length && !res.coachTip && !res.paraphrases.length && !res.speakAlong.length);
+
+      if (isHollow(normalized)) {
+        // Automatic 1-shot retry without constrained schema in case the provider ignored or stripped fields
+        const retryAi = await callAIJson(
+          `${prompt}\nIMPORTANT: Do NOT return only "translation". You MUST fill "tone", "level", "coreSummary", "coachTip", "spans" (array of 2-3 items), "paraphrases" (array of 2 items), and "speakAlong" (array of 2 items).`,
+          settings,
+          { maxTokens: 1800 }
+        ).catch(() => null);
+        const retryNorm = normalizeGrammarPayload(retryAi, sentence, isJapanese);
+        if (retryNorm && !isHollow(retryNorm)) {
+          normalized = retryNorm;
+        }
+      }
+
+      if (normalized) {
+        return normalized;
       }
     } catch (err) {
       return {
+        schemaVersion: 2,
         aiPowered: false,
         error: `AI 句子解析失敗：${err.message}`
       };
@@ -834,6 +1097,7 @@ Return strict JSON only:
     translated: ''
   }));
   return {
+    schemaVersion: 2,
     aiPowered: false,
     isJapanese,
     translation: trans.translated || '',

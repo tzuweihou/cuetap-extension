@@ -59,8 +59,17 @@
 
   const SUBTITLE_URL_RE =
     /(\/api\/timedtext|\.(vtt|srt|ass|ssa|ttml|dfxp)(\?|#|$)|subtitles?|captions?|\/subs\/|opensubtitles|wyzie|subdl|tracks?\/.*\.(vtt|srt|txt))/i;
+  const THUMBNAIL_VTT_URL_RE =
+    /(?:^|[\/_.-])(thumbs?|thumbnails?|storyboards?|sprites?|trickplay|bif|previews?|chapters?)(?:[\/_.-]|\d|$)/i;
+  const EXPLICIT_SUB_URL_RE = /(?:subtitles?|captions?|\/subs?\/|timedtext)/i;
   const IGNORE_MEDIA_RE =
     /\.(mp4|m4s|m4v|m4a|ts|webm|mkv|avi|mov|mp3|aac|ogg|jpg|jpeg|png|gif|webp|avif|svg|woff2?|ttf|otf|css|js|wasm)(\?|#|$)/i;
+
+  function isThumbnailVttUrl(url) {
+    const s = String(url || '');
+    if (!s) return false;
+    return THUMBNAIL_VTT_URL_RE.test(s) && !EXPLICIT_SUB_URL_RE.test(s);
+  }
 
   function stripXssiPrefix(text) {
     return String(text || '')
@@ -69,10 +78,18 @@
       .trimStart();
   }
 
+  function looksLikeThumbnailSpriteVtt(head) {
+    if (/#xywh\s*=\s*\d+\s*,\s*\d+/i.test(head)) return true;
+    const imgLines = head.match(/^(?:https?:\/\/|\/\/|\/|\.{1,2}\/)?[^\s"'<>]+\.(?:jpe?g|png|webp|gif|avif)(?:[?#][^\s]*)?$/gim);
+    if (imgLines && imgLines.length >= 2) return true;
+    return false;
+  }
+
   function looksLikeSubtitleText(text) {
     if (!text || text.length < 12 || text.length > MAX_PAYLOAD_BYTES) return false;
     const cleaned = stripXssiPrefix(text);
     const head = cleaned.slice(0, 2000);
+    if (looksLikeThumbnailSpriteVtt(head)) return false;
     if (head.startsWith('WEBVTT')) return true;
     if (/\d{1,2}:\d{2}(?::\d{2})?[.,]\d{2,3}\s*-->\s*\d{1,2}:\d{2}(?::\d{2})?[.,]\d{2,3}/.test(head)) {
       return true;
@@ -125,6 +142,7 @@
   }
 
   function handleCapturedPayload(url, text, sourceType) {
+    if (isThumbnailVttUrl(url)) return;
     if (!text || !looksLikeSubtitleText(text)) return;
     recordYouTubePotFromUrl(url);
     let ytVideoId = '';

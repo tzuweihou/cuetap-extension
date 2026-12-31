@@ -366,16 +366,58 @@
     return 'unknown';
   }
 
+  const THUMBNAIL_TRACK_URL_RE =
+    /(?:^|[\/_.-])(thumbs?|thumbnails?|storyboards?|sprites?|trickplay|bif|previews?|chapters?)(?:[\/_.-]|\d|$)/i;
+  const EXPLICIT_SUB_URL_RE = /(?:subtitles?|captions?|\/subs?\/|timedtext)/i;
+
+  function isNonDialogueCueText(raw) {
+    const t = String(raw || '').trim();
+    if (!t) return true;
+    // WebVTT preview thumbnail sprite coordinates (e.g. "p_0.jpg#xywh=1350,756,150,84")
+    if (/#xywh\s*=\s*\d+\s*,\s*\d+/i.test(t)) return true;
+    // Standalone image/media/playlist filename or URL
+    if (
+      /^(?:https?:\/\/|\/\/|\/|\.{1,2}\/)?[^\s"'<>]+\.(?:jpe?g|png|webp|gif|avif|bmp|svg|ico|vtt|srt|m3u8|mpd|ts|mp4|m4s|webm)(?:[?#][^\s]*)?$/i.test(
+        t
+      )
+    ) {
+      return true;
+    }
+    // Raw JSON metadata payload (used by kind="metadata" tracks)
+    if (/^[\[{]\s*"[^"]+"\s*:[\s\S]*[\]}]$/.test(t)) return true;
+    return false;
+  }
+
+  function isThumbnailTrackUrl(url) {
+    const s = String(url || '');
+    if (!s) return false;
+    return THUMBNAIL_TRACK_URL_RE.test(s) && !EXPLICIT_SUB_URL_RE.test(s);
+  }
+
   function parseSubtitles(content, url = '') {
+    if (isThumbnailTrackUrl(url)) return [];
     const format = detectFormat(content, url);
-    if (format === 'json3') return parseYouTubeJson3(content);
-    if (format === 'vtt' || format === 'srt') return parseVttOrSrt(content);
-    if (format === 'ass') return parseAss(content);
-    if (format === 'xml') return parseYouTubeXml(content);
-    return [];
+    let rawCues = [];
+    if (format === 'json3') rawCues = parseYouTubeJson3(content);
+    else if (format === 'vtt' || format === 'srt') rawCues = parseVttOrSrt(content);
+    else if (format === 'ass') rawCues = parseAss(content);
+    else if (format === 'xml') rawCues = parseYouTubeXml(content);
+    else return [];
+
+    if (!rawCues.length) return [];
+    let nonDialogueCount = 0;
+    for (const c of rawCues) {
+      if (isNonDialogueCueText(c.text)) nonDialogueCount++;
+    }
+    // If >= 35% of cues are thumbnail sprites, media URLs, or JSON metadata, reject the entire track
+    if (nonDialogueCount / rawCues.length >= 0.35) {
+      return [];
+    }
+    return nonDialogueCount > 0 ? rawCues.filter((c) => !isNonDialogueCueText(c.text)) : rawCues;
   }
 
   function isLikelySubtitlePayload(content, url = '') {
+    if (isThumbnailTrackUrl(url)) return false;
     return detectFormat(content, url) !== 'unknown';
   }
 
@@ -583,9 +625,30 @@
     return baseIdx >= 0 ? baseIdx : Math.max(0, nearestIdx);
   }
 
+  const PLAYER_UI_PHRASE_RE =
+    /(?:upload\s+subtitle|sync\s+subtitle|subtitle\s+settings?|caption\s+settings?|customize\s+subtitles?|subtitles?\s*customize|playback\s+speed|auto-?generated|font\s+size|background\s+opacity|character\s+edge)/i;
+  const LANG_NAME_RE =
+    /(Arabic|Bulgarian|Chinese|Croatian|Czech|Danish|Dutch|English|Estonian|Finnish|French|German|Greek|Hebrew|Hindi|Hungarian|Indonesian|Italian|Japanese|Korean|Latvian|Lithuanian|Malay|Norwegian|Persian|Polish|Portuguese|Romanian|Russian|Serbian|Slovak|Slovenian|Spanish|Swedish|Thai|Turkish|Ukrainian|Vietnamese)/gi;
+  const GLUED_LANGS_RE =
+    /(?:Arabic|Czech|English|French|German|Italian|Japanese|Korean|Polish|Portuguese|Russian|Slovak|Spanish|Turkish)(?:Arabic|Czech|English|French|German|Italian|Japanese|Korean|Polish|Portuguese|Russian|Slovak|Spanish|Turkish)/;
+
+  function isLikelyPlayerUiText(raw) {
+    const t = String(raw || '').trim();
+    if (!t) return true;
+    if (isNonDialogueCueText(t)) return true;
+    if (PLAYER_UI_PHRASE_RE.test(t)) return true;
+    if (GLUED_LANGS_RE.test(t)) return true;
+    const langs = t.match(LANG_NAME_RE);
+    if (langs && new Set(langs.map((l) => l.toLowerCase())).size >= 4) return true;
+    return false;
+  }
+
   const api = {
     decodeEntities,
     cleanCueText,
+    isNonDialogueCueText,
+    isThumbnailTrackUrl,
+    isLikelyPlayerUiText,
     parseTimestamp,
     parseVttOrSrt,
     parseYouTubeJson3,
