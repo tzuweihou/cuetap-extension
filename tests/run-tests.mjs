@@ -1017,7 +1017,86 @@ assert.ok(
   'page-bridge.js and overlay.js must block thumbnail VTTs, metadata <track>s, and player subtitle menus'
 );
 
-console.log('✅ All 35 CueTap v1.8.1 store-release verification suites passed!');
+// 36. v1.8.2 YouTube spoken-audio language auto-matching (Japanese videos -> ja subs, English videos -> en subs)
+const pbCode36 = fs.readFileSync(path.join(ROOT, 'content/page-bridge.js'), 'utf8');
+const normBaseMatch = pbCode36.match(/  function normalizeYtBaseLang[\s\S]*?\n  \}/);
+const detectSpokenMatch = pbCode36.match(/  function detectYouTubeSpokenLanguage[\s\S]*?\n  \}/);
+const pickTrackMatch = pbCode36.match(/  function pickPreferredYtTrack[\s\S]*?\n  \}/);
+assert.ok(normBaseMatch && detectSpokenMatch && pickTrackMatch, 'YouTube spoken-language helpers must exist in page-bridge.js');
+
+const ytHelpers = new Function(`
+  const document = { title: '' };
+  let cueTapReadyPrefs = { enabled: true, sourceLang: 'auto', targetLang: 'zh-TW' };
+  ${normBaseMatch[0]}
+  ${detectSpokenMatch[0]}
+  ${pickTrackMatch[0]}
+  return {
+    setPrefs: (p) => { cueTapReadyPrefs = { ...cueTapReadyPrefs, ...p }; },
+    detectYouTubeSpokenLanguage,
+    pickPreferredYtTrack
+  };
+`)();
+
+// 36a. Japanese video with ja ASR + en/ar/zh-TW manual fan subs -> MUST pick ja (NOT ar or en!)
+const jpVideoTracks = [
+  { languageCode: 'ar', kind: '' },
+  { languageCode: 'en', kind: '' },
+  { languageCode: 'ja', kind: 'asr' },
+  { languageCode: 'zh-TW', kind: '' }
+];
+const jpSpoken = ytHelpers.detectYouTubeSpokenLanguage({ videoDetails: { title: '東京vlog' } }, jpVideoTracks);
+assert.equal(jpSpoken, 'ja', 'Japanese video with ja ASR must detect spokenLang=ja');
+assert.equal(ytHelpers.pickPreferredYtTrack(jpVideoTracks, jpSpoken).languageCode, 'ja', 'Japanese video must pick ja ASR over foreign manual subs');
+
+// 36b. Japanese video with BOTH ja manual + ja ASR + en manual -> MUST pick ja manual!
+const jpManualTracks = [
+  { languageCode: 'en', kind: '' },
+  { languageCode: 'ja', kind: 'asr' },
+  { languageCode: 'ja', kind: '' }
+];
+const jpPickedManual = ytHelpers.pickPreferredYtTrack(jpManualTracks, 'ja');
+assert.equal(jpPickedManual.languageCode, 'ja');
+assert.equal(jpPickedManual.kind, '', 'Manual ja track must be preferred over ja ASR');
+
+// 36c. English video with en ASR + ar/de/zh-TW manual subs -> MUST pick en (NOT ar!)
+const enVideoTracks = [
+  { languageCode: 'ar', kind: '' },
+  { languageCode: 'de', kind: '' },
+  { languageCode: 'en', kind: 'asr' },
+  { languageCode: 'zh-TW', kind: '' }
+];
+const enSpoken = ytHelpers.detectYouTubeSpokenLanguage({ videoDetails: { title: 'Spider-Man Official Trailer' } }, enVideoTracks);
+assert.equal(enSpoken, 'en', 'English video with en ASR must detect spokenLang=en');
+assert.equal(ytHelpers.pickPreferredYtTrack(enVideoTracks, enSpoken).languageCode, 'en', 'English video must pick en over Arabic manual subs');
+
+// 36d. Multi-audio video with default audioTrack.id = 'ja.4' -> detects ja even without ASR
+const multiAudioPr = {
+  streamingData: {
+    adaptiveFormats: [
+      { audioTrack: { id: 'en.4', audioIsDefault: false } },
+      { audioTrack: { id: 'ja.4', audioIsDefault: true } }
+    ]
+  },
+  videoDetails: { title: 'Anime Trailer' }
+};
+assert.equal(ytHelpers.detectYouTubeSpokenLanguage(multiAudioPr, [{ languageCode: 'en', kind: '' }, { languageCode: 'ja', kind: '' }]), 'ja', 'Default adaptiveFormat audioTrack must win for multi-audio videos');
+
+// 36e. Explicit user sourceLang override ('ko') takes priority when available
+ytHelpers.setPrefs({ sourceLang: 'ko' });
+assert.equal(
+  ytHelpers.pickPreferredYtTrack([{ languageCode: 'en', kind: '' }, { languageCode: 'ko', kind: '' }], 'en').languageCode,
+  'ko',
+  'Explicit sourceLang override must be honored'
+);
+
+assert.ok(
+  pbCode36.includes('autoSwitchedYtVideos') &&
+    pbCode36.includes('capturedYtLangByVideo') &&
+    pbCode36.includes('spokenLang'),
+  'page-bridge.js must auto-switch YouTube CC to spokenLang once per video without fighting manual overrides'
+);
+
+console.log('✅ All 36 CueTap v1.8.2 store-release verification suites passed!');
 
 
 

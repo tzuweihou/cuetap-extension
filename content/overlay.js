@@ -873,22 +873,33 @@
     }
   }
 
-  function registerSegmentedOrFullTrack(url, label, source, cues, forceActivate = false) {
+  function extractLangFromUrl(rawUrl) {
+    try {
+      if (!rawUrl) return '';
+      const u = new URL(rawUrl, window.location.href);
+      return u.searchParams.get('tlang') || u.searchParams.get('lang') || u.searchParams.get('srclang') || '';
+    } catch {
+      return '';
+    }
+  }
+
+  function registerSegmentedOrFullTrack(url, label, source, cues, forceActivate = false, lang = '') {
     const id = getSegmentGroupId(url, label);
     const existing = tracksMap.get(id);
+    const resolvedLang = lang || extractLangFromUrl(url);
     if (existing && id.startsWith('seg:')) {
       const merged = Parser.normalizeCues ? Parser.normalizeCues([...existing.cues, ...cues]) : [...existing.cues, ...cues];
       registerTrack({
         id,
         label: existing.label || label,
         source,
-        lang: existing.lang,
+        lang: existing.lang || resolvedLang,
         cues: merged,
         forceActivate
       });
       return;
     }
-    registerTrack({ id, label, source, cues, forceActivate });
+    registerTrack({ id, label, source, lang: resolvedLang, cues, forceActivate });
   }
 
   function extractYouTubeVideoIdFromUrl(rawUrl) {
@@ -961,7 +972,8 @@
           msg.label || '字幕',
           msg.sourceType || 'network',
           cues,
-          Boolean(payloadYtVid)
+          Boolean(payloadYtVid),
+          msg.lang || ''
         );
       }
       return;
@@ -1007,22 +1019,48 @@
         currentYoutubeVideoId = msg.videoId;
         await restoreSavedVideoSync(msg.videoId);
       }
-      // Choose best source track: prefer manual (non-asr) track matching sourceLang, or English, or first
-      const preferred = selectBestYouTubeTrack(msg.tracks);
+      // Choose best source track: explicit sourceLang > video's spoken language (manual > ASR) > non-target
+      const preferred = selectBestYouTubeTrack(msg.tracks, msg.spokenLang || '');
       if (preferred && preferred.baseUrl) {
         await fetchAndRegisterYouTubeTrack(preferred, msg.videoId, msg.pot || '', msg.potc || '');
       }
     }
   });
 
-  function selectBestYouTubeTrack(tracks) {
+  function normalizeBaseLangCode(code) {
+    const raw = String(code || '').trim().toLowerCase().split('.')[0];
+    if (!raw) return '';
+    if (raw.startsWith('zh')) return raw;
+    return raw.split(/[-_]/)[0];
+  }
+
+  function selectBestYouTubeTrack(tracks, spokenLang = '') {
+    if (!Array.isArray(tracks) || !tracks.length) return null;
     const manual = tracks.filter((t) => t.kind !== 'asr');
-    const pool = manual.length ? manual : tracks;
+    const findByLang = (langCode) => {
+      const want = normalizeBaseLangCode(langCode);
+      if (!want) return null;
+      const manualHit = manual.find((t) => normalizeBaseLangCode(t.languageCode) === want);
+      if (manualHit) return manualHit;
+      return tracks.find((t) => normalizeBaseLangCode(t.languageCode) === want) || null;
+    };
+
     if (settings.sourceLang && settings.sourceLang !== 'auto') {
-      const exact = pool.find((t) => (t.languageCode || '').toLowerCase().startsWith(settings.sourceLang.toLowerCase()));
+      const exact = findByLang(settings.sourceLang);
       if (exact) return exact;
     }
-    const nonTarget = pool.find((t) => (t.languageCode || '').toLowerCase() !== (settings.targetLang || '').toLowerCase());
+
+    const detectedSpoken =
+      spokenLang ||
+      (tracks.find((t) => t.kind === 'asr' && t.languageCode)?.languageCode || '');
+    if (detectedSpoken) {
+      const spokenHit = findByLang(detectedSpoken);
+      if (spokenHit) return spokenHit;
+    }
+
+    const pool = manual.length ? manual : tracks;
+    const tgt = normalizeBaseLangCode(settings.targetLang || '');
+    const nonTarget = pool.find((t) => normalizeBaseLangCode(t.languageCode) !== tgt);
     return nonTarget || pool[0];
   }
 
@@ -5399,10 +5437,11 @@
 
     if (message.type === 'SETTINGS_CHANGED' && message.settings) {
       const targetChanged = message.settings.targetLang !== settings.targetLang;
+      const sourceChanged = message.settings.sourceLang !== settings.sourceLang;
       const aiChanged =
         message.settings.aiProvider !== settings.aiProvider ||
         message.settings.aiModel !== settings.aiModel ||
-        message.settings.sourceLang !== settings.sourceLang;
+        sourceChanged;
       const wasDisabled = siteDisabled;
       settings = { ...DEFAULT_SETTINGS, ...message.settings };
       siteDisabled = isCurrentSiteDisabled(settings.disabledSites);
@@ -5412,7 +5451,7 @@
         return;
       }
 
-      if (wasDisabled && !siteDisabled) {
+      if ((wasDisabled && !siteDisabled) || sourceChanged || targetChanged) {
         window.dispatchEvent(
           new CustomEvent(EVENT_READY, {
             detail: JSON.stringify({
@@ -5422,7 +5461,9 @@
             })
           })
         );
-        scanForVideos();
+        if (wasDisabled && !siteDisabled) {
+          scanForVideos();
+        }
       }
 
       if (aiChanged) {

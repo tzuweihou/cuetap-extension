@@ -24,11 +24,14 @@
 
   let cueTapReadyPrefs = { enabled: false, sourceLang: 'auto', targetLang: 'zh-TW' };
   const capturedTimedTextVideos = new Set();
+  const capturedYtLangByVideo = new Map();
   const autoActivatedYtVideos = new Set();
+  const autoSwitchedYtVideos = new Set();
   const lastYtPotByVideo = new Map();
   const cachedPayloadByYtVideo = new Map(); // videoId -> { url, label, sourceType, text }
 
   window.addEventListener(EVENT_READY, (ev) => {
+    const prevSourceLang = cueTapReadyPrefs.sourceLang;
     try {
       const detail = typeof ev?.detail === 'string' ? JSON.parse(ev.detail) : ev?.detail;
       if (detail && typeof detail === 'object') {
@@ -42,6 +45,14 @@
       }
     } catch {
       cueTapReadyPrefs.enabled = true;
+    }
+
+    if (prevSourceLang !== cueTapReadyPrefs.sourceLang) {
+      const curVid = getCurrentYouTubeVideoId();
+      if (curVid) {
+        autoSwitchedYtVideos.delete(curVid);
+        capturedYtLangByVideo.delete(curVid);
+      }
     }
 
     for (const serialized of buffer) {
@@ -141,20 +152,36 @@
     }
   }
 
+  function normalizeYtBaseLang(code) {
+    const raw = String(code || '')
+      .trim()
+      .toLowerCase()
+      .split('.')[0];
+    if (!raw) return '';
+    if (raw.startsWith('zh')) return raw;
+    return raw.split(/[-_]/)[0];
+  }
+
   function handleCapturedPayload(url, text, sourceType) {
     if (isThumbnailVttUrl(url)) return;
     if (!text || !looksLikeSubtitleText(text)) return;
     recordYouTubePotFromUrl(url);
     let ytVideoId = '';
+    let capturedLang = '';
     try {
+      const u = new URL(url, window.location.href);
+      capturedLang = u.searchParams.get('tlang') || u.searchParams.get('lang') || u.searchParams.get('srclang') || '';
       if (String(url || '').includes('/api/timedtext')) {
-        const u = new URL(url, window.location.href);
         ytVideoId = u.searchParams.get('v') || '';
         if (ytVideoId) {
           capturedTimedTextVideos.add(ytVideoId);
+          if (capturedLang) {
+            capturedYtLangByVideo.set(ytVideoId, normalizeYtBaseLang(capturedLang));
+          }
           cachedPayloadByYtVideo.set(ytVideoId, {
             url: String(url || ''),
             label: guessLabelFromUrl(url),
+            lang: capturedLang,
             sourceType,
             text
           });
@@ -176,6 +203,7 @@
       kind: 'SUBTITLE_PAYLOAD',
       sourceType,
       videoId: ytVideoId,
+      lang: capturedLang,
       url: String(url || ''),
       label: guessLabelFromUrl(url),
       text
@@ -394,17 +422,95 @@
     return '';
   }
 
-  function pickPreferredYtTrack(tracklist) {
+  function getLiveYouTubePlayerResponse(mp) {
+    let pr = window.ytInitialPlayerResponse;
+    if (mp && typeof mp.getPlayerResponse === 'function') {
+      try {
+        const livePr = mp.getPlayerResponse();
+        if (livePr && livePr.videoDetails) pr = livePr;
+      } catch {
+        // Ignore
+      }
+    }
+    return pr || null;
+  }
+
+  function detectYouTubeSpokenLanguage(pr, tracklist) {
+    try {
+      // 1. Default audio track in streamingData.adaptiveFormats (handles multi-audio / dubbed videos)
+      const formats = pr?.streamingData?.adaptiveFormats;
+      if (Array.isArray(formats)) {
+        const defAudio = formats.find((f) => f && f.audioTrack && f.audioTrack.audioIsDefault && f.audioTrack.id);
+        if (defAudio?.audioTrack?.id) {
+          const lang = normalizeYtBaseLang(defAudio.audioTrack.id);
+          if (lang) return lang;
+        }
+        const anyAudio = formats.find((f) => f && f.audioTrack && f.audioTrack.id);
+        if (anyAudio?.audioTrack?.id) {
+          const lang = normalizeYtBaseLang(anyAudio.audioTrack.id);
+          if (lang) return lang;
+        }
+      }
+
+      // 2. Explicit defaultAudioLanguage metadata
+      const metaLang =
+        pr?.videoDetails?.defaultAudioLanguage ||
+        pr?.microformat?.playerMicroformatRenderer?.defaultAudioLanguage ||
+        '';
+      if (metaLang) {
+        const lang = normalizeYtBaseLang(metaLang);
+        if (lang) return lang;
+      }
+
+      // 3. YouTube's auto-generated speech recognition (ASR) track is always in the video's spoken language
+      const prTracks = pr?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+      const allTracks = Array.isArray(tracklist) && tracklist.length ? tracklist : Array.isArray(prTracks) ? prTracks : [];
+      const asrTrack = allTracks.find((t) => t && t.kind === 'asr' && t.languageCode);
+      if (asrTrack) {
+        const lang = normalizeYtBaseLang(asrTrack.languageCode);
+        if (lang) return lang;
+      }
+
+      // 4. Title script fallback (when video has only manual subtitles and no audioTrack metadata)
+      const title = String(pr?.videoDetails?.title || document.title || '');
+      if (/[\u3040-\u309F\u30A0-\u30FF]/.test(title)) return 'ja';
+      if (/[\uAC00-\uD7AF]/.test(title)) return 'ko';
+      if (/[A-Za-z]{4,}/.test(title) && !/[\u4E00-\u9FFF]/.test(title)) return 'en';
+    } catch {
+      // Ignore
+    }
+    return '';
+  }
+
+  function pickPreferredYtTrack(tracklist, spokenLang = '') {
     if (!Array.isArray(tracklist) || !tracklist.length) return null;
     const manual = tracklist.filter((t) => t && t.kind !== 'asr');
-    const pool = manual.length ? manual : tracklist;
+    const findByLang = (langCode) => {
+      const want = normalizeYtBaseLang(langCode);
+      if (!want) return null;
+      const manualHit = manual.find((t) => normalizeYtBaseLang(t.languageCode) === want);
+      if (manualHit) return manualHit;
+      return tracklist.find((t) => normalizeYtBaseLang(t.languageCode) === want) || null;
+    };
+
+    // 1. Explicit user-locked sourceLang (if not 'auto')
     const src = String(cueTapReadyPrefs.sourceLang || 'auto').toLowerCase();
-    const tgt = String(cueTapReadyPrefs.targetLang || 'zh-tw').toLowerCase();
     if (src && src !== 'auto') {
-      const exact = pool.find((t) => String(t.languageCode || '').toLowerCase().startsWith(src));
-      if (exact) return exact;
+      const locked = findByLang(src);
+      if (locked) return locked;
     }
-    const nonTarget = pool.find((t) => String(t.languageCode || '').toLowerCase() !== tgt);
+
+    // 2. Match the video's actual spoken language (e.g. ja for Japanese videos, en for English videos):
+    //    Manual subtitle in spoken language > Auto-generated (ASR) in spoken language!
+    if (spokenLang) {
+      const spokenHit = findByLang(spokenLang);
+      if (spokenHit) return spokenHit;
+    }
+
+    // 3. Fallback: prefer non-target manual track > non-target any track > first track
+    const pool = manual.length ? manual : tracklist;
+    const tgt = normalizeYtBaseLang(cueTapReadyPrefs.targetLang || 'zh-tw');
+    const nonTarget = pool.find((t) => normalizeYtBaseLang(t.languageCode) !== tgt);
     return nonTarget || pool[0];
   }
 
@@ -412,7 +518,7 @@
     try {
       if (!IS_YOUTUBE || !cueTapReadyPrefs.enabled) return;
       const vid = getCurrentYouTubeVideoId();
-      if (!vid || capturedTimedTextVideos.has(vid)) return;
+      if (!vid) return;
 
       const mp = getYouTubePlayerEl();
       if (!mp) return;
@@ -429,44 +535,60 @@
       if (typeof mp.getOption === 'function' && typeof mp.setOption === 'function') {
         const currentTrack = mp.getOption('captions', 'track');
         const tracklist = mp.getOption('captions', 'tracklist');
-        if (Array.isArray(tracklist) && tracklist.length) {
-          const targetTrack =
-            currentTrack && currentTrack.languageCode ? currentTrack : pickPreferredYtTrack(tracklist);
-          if (targetTrack && targetTrack.languageCode) {
-            if (currentTrack && currentTrack.languageCode && !autoActivatedYtVideos.has(`reload:${vid}`)) {
-              // Captions were already ON before CueTap hooked XHR: gently re-select track to capture pot-signed payload
-              autoActivatedYtVideos.add(`reload:${vid}`);
-              mp.setOption('captions', 'track', {});
-              setTimeout(() => {
-                if (!capturedTimedTextVideos.has(vid)) {
-                  try {
-                    mp.setOption('captions', 'track', targetTrack);
-                  } catch {
-                    // Ignore
-                  }
+        if (!Array.isArray(tracklist) || !tracklist.length) return;
+
+        const pr = getLiveYouTubePlayerResponse(mp);
+        const spokenLang = detectYouTubeSpokenLanguage(pr, tracklist);
+        const preferredTrack = pickPreferredYtTrack(tracklist, spokenLang);
+        if (!preferredTrack || !preferredTrack.languageCode) return;
+
+        const currentBase = normalizeYtBaseLang(currentTrack?.languageCode);
+        const preferredBase = normalizeYtBaseLang(preferredTrack.languageCode);
+        const capturedBase = capturedYtLangByVideo.get(vid) || '';
+
+        // If we already captured the preferred language (or user manually switched after we auto-switched), stay out of the way
+        if (capturedTimedTextVideos.has(vid) && (capturedBase === preferredBase || autoSwitchedYtVideos.has(vid))) {
+          return;
+        }
+
+        // Case 1: CC is OFF or set to a different language (e.g. YouTube defaulted to zh-TW / en on a Japanese video)
+        if (!autoSwitchedYtVideos.has(vid) && (!currentBase || currentBase !== preferredBase)) {
+          autoSwitchedYtVideos.add(vid);
+          autoActivatedYtVideos.add(vid);
+          mp.setOption('captions', 'track', preferredTrack);
+          if (!currentBase && typeof mp.toggleSubtitles === 'function') {
+            setTimeout(() => {
+              try {
+                const ccBtn = mp.querySelector('.ytp-subtitles-button');
+                if (
+                  !capturedTimedTextVideos.has(vid) &&
+                  ccBtn &&
+                  ccBtn.getAttribute('aria-pressed') === 'false'
+                ) {
+                  mp.toggleSubtitles();
                 }
-              }, 120);
-            } else if (!currentTrack?.languageCode && !autoActivatedYtVideos.has(vid)) {
-              autoActivatedYtVideos.add(vid);
-              mp.setOption('captions', 'track', targetTrack);
-              if (typeof mp.toggleSubtitles === 'function') {
-                setTimeout(() => {
-                  try {
-                    const ccBtn = mp.querySelector('.ytp-subtitles-button');
-                    if (
-                      !capturedTimedTextVideos.has(vid) &&
-                      ccBtn &&
-                      ccBtn.getAttribute('aria-pressed') === 'false'
-                    ) {
-                      mp.toggleSubtitles();
-                    }
-                  } catch {
-                    // Ignore
-                  }
-                }, 450);
+              } catch {
+                // Ignore
+              }
+            }, 450);
+          }
+          return;
+        }
+
+        // Case 2: CC was already ON with the right language before CueTap hooked XHR -> gently re-select once to capture PO-token payload
+        if (currentBase === preferredBase && !capturedTimedTextVideos.has(vid) && !autoActivatedYtVideos.has(`reload:${vid}`)) {
+          autoActivatedYtVideos.add(`reload:${vid}`);
+          autoSwitchedYtVideos.add(vid);
+          mp.setOption('captions', 'track', {});
+          setTimeout(() => {
+            if (!capturedTimedTextVideos.has(vid)) {
+              try {
+                mp.setOption('captions', 'track', preferredTrack);
+              } catch {
+                // Ignore
               }
             }
-          }
+          }, 120);
         }
       }
     } catch {
@@ -486,12 +608,8 @@
     try {
       if (!IS_YOUTUBE) return;
 
-      let pr = window.ytInitialPlayerResponse;
       const moviePlayer = getYouTubePlayerEl();
-      if (moviePlayer && typeof moviePlayer.getPlayerResponse === 'function') {
-        const livePr = moviePlayer.getPlayerResponse();
-        if (livePr && livePr.videoDetails) pr = livePr;
-      }
+      const pr = getLiveYouTubePlayerResponse(moviePlayer);
       if (!pr || !pr.videoDetails) return;
 
       const videoId = pr.videoDetails.videoId || '';
@@ -500,10 +618,12 @@
       if (videoId === lastYtVideoId) return;
       lastYtVideoId = videoId;
 
+      const spokenLang = detectYouTubeSpokenLanguage(pr, tracks);
       const potInfo = lastYtPotByVideo.get(videoId) || null;
       emit({
         kind: 'YOUTUBE_TRACKS',
         videoId,
+        spokenLang,
         title: pr.videoDetails.title || document.title || '',
         pot: potInfo?.pot || '',
         potc: potInfo?.potc || '',
@@ -544,16 +664,22 @@
       if (nextVid) {
         autoActivatedYtVideos.delete(nextVid);
         autoActivatedYtVideos.delete(`reload:${nextVid}`);
+        autoSwitchedYtVideos.delete(nextVid);
+        capturedYtLangByVideo.delete(nextVid);
       }
 
       emit({ kind: 'VIDEO_NAVIGATED', videoId: nextVid, url: window.location.href });
 
       if (nextVid && cachedPayloadByYtVideo.has(nextVid)) {
         const cached = cachedPayloadByYtVideo.get(nextVid);
+        if (cached.lang) {
+          capturedYtLangByVideo.set(nextVid, normalizeYtBaseLang(cached.lang));
+        }
         emit({
           kind: 'SUBTITLE_PAYLOAD',
           sourceType: cached.sourceType || 'cache',
           videoId: nextVid,
+          lang: cached.lang || '',
           url: cached.url,
           label: cached.label,
           text: cached.text
