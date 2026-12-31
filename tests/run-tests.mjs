@@ -877,7 +877,16 @@ assert.ok(
   'overlay.js must guard VIDEO_NAVIGATED against wiping early-arrived tracks, drop stale payloads, and force-activate fresh YouTube tracks'
 );
 
-console.log('✅ All 29 CueTap v1.6.8 store-release verification suites passed!');
+// 30. v1.6.9 YouTube Web Fullscreen black-screen fix (.html5-video-container expansion & zero-height wrapper guard)
+const overlayCode30 = fs.readFileSync(path.join(ROOT, 'content/overlay.js'), 'utf8');
+assert.ok(
+  overlayCode30.includes('.cuetap-webfs-target .html5-video-container') &&
+    overlayCode30.includes('.cuetap-webfs-target .ytp-chrome-bottom') &&
+    overlayCode30.includes('if (r.height < 40 || r.width < 80)'),
+  'Web Fullscreen must expand YouTube .html5-video-container and any zero-height video wrappers to prevent black screen'
+);
+
+console.log('✅ All 30 CueTap v1.6.9 store-release verification suites passed!');
 
 
 

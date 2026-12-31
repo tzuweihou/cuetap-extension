@@ -3003,12 +3003,37 @@
         z-index: 2147483645 !important;
         background: #000 !important;
       }
+      .cuetap-webfs-target .html5-video-container,
+      .cuetap-webfs-target .jw-media,
+      .cuetap-webfs-target .plyr__video-wrapper {
+        position: absolute !important;
+        inset: 0 !important;
+        top: 0 !important;
+        left: 0 !important;
+        width: 100% !important;
+        height: 100% !important;
+        padding: 0 !important;
+        margin: 0 !important;
+      }
       .cuetap-webfs-target video {
+        position: absolute !important;
+        inset: 0 !important;
+        top: 0 !important;
+        left: 0 !important;
         width: 100% !important;
         height: 100% !important;
         max-width: 100% !important;
         max-height: 100% !important;
+        margin: 0 !important;
+        transform: none !important;
         object-fit: contain !important;
+      }
+      .cuetap-webfs-target .ytp-chrome-bottom {
+        width: calc(100% - 24px) !important;
+        left: 12px !important;
+      }
+      .cuetap-webfs-target .ytp-progress-bar-container {
+        width: 100% !important;
       }
     `;
     (document.head || document.documentElement).appendChild(styleEl);
@@ -3028,6 +3053,7 @@
     if (styleEl) styleEl.remove();
     webFsTargetEl = null;
     window.dispatchEvent(new Event('resize'));
+    requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
   }
 
   function applyWebFullscreenToElement(targetEl) {
@@ -3066,6 +3092,22 @@
       targetEl.style.setProperty(k, v, 'important');
     }
 
+    // Prevent zero-height intermediate video wrappers (e.g. YouTube .html5-video-container) from collapsing <video> to 0px
+    if (activeVideo && targetEl.contains(activeVideo)) {
+      let inner = activeVideo.parentElement;
+      while (inner && inner !== targetEl && inner !== document.body) {
+        const r = inner.getBoundingClientRect();
+        if (r.height < 40 || r.width < 80) {
+          saveInlineStyle(inner);
+          inner.style.setProperty('position', 'absolute', 'important');
+          inner.style.setProperty('inset', '0', 'important');
+          inner.style.setProperty('width', '100%', 'important');
+          inner.style.setProperty('height', '100%', 'important');
+        }
+        inner = inner.parentElement;
+      }
+    }
+
     // Neutralize any ancestor containing blocks (transform/filter/contain/will-change/overflow)
     let parent = targetEl.parentElement;
     while (parent && parent !== document.documentElement) {
@@ -3085,6 +3127,7 @@
       parent = parent.parentElement;
     }
     window.dispatchEvent(new Event('resize'));
+    requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
   }
 
   function findIframeByWindow(sourceWin) {
