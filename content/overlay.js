@@ -74,8 +74,68 @@
     '[class*="caption" i]:not(#cuetap-shadow-host)'
   ].join(',');
 
+  const DEFAULT_DISABLED_SITES = [
+    'facebook.com',
+    'fb.watch',
+    'instagram.com',
+    'threads.net',
+    'threads.com',
+    'tiktok.com',
+    'x.com',
+    'twitter.com',
+    'reddit.com',
+    'pinterest.com',
+    'linkedin.com',
+    'line.me',
+    'dcard.tw',
+    'ptt.cc',
+    'shopee.tw'
+  ];
+
+  function normalizeSiteDomain(raw) {
+    let s = String(raw || '').trim().toLowerCase();
+    if (!s) return '';
+    if (s.includes('://')) {
+      try {
+        s = new URL(s).hostname.toLowerCase();
+      } catch {
+        return '';
+      }
+    } else {
+      s = s.split('/')[0].split(':')[0].trim();
+    }
+    s = s.replace(/^\.+|\.+$/g, '').replace(/^www\./, '');
+    if (!s || !/^[a-z0-9.-]+$/.test(s) || !s.includes('.')) return '';
+    return s;
+  }
+
+  let topSiteHost = '';
+
+  function isHostInDisabledList(host, disabledSites) {
+    const list = Array.isArray(disabledSites) ? disabledSites : DEFAULT_DISABLED_SITES;
+    if (!list.length) return false;
+    const h = normalizeSiteDomain(host);
+    if (!h) return false;
+    for (const rawEntry of list) {
+      const entry = normalizeSiteDomain(rawEntry);
+      if (!entry) continue;
+      if (h === entry || h.endsWith(`.${entry}`)) return true;
+    }
+    return false;
+  }
+
+  function isCurrentSiteDisabled(disabledSites) {
+    if (topSiteHost && isHostInDisabledList(topSiteHost, disabledSites)) return true;
+    if (isHostInDisabledList(window.location.hostname, disabledSites)) return true;
+    if (window !== window.top && document.referrer && isHostInDisabledList(document.referrer, disabledSites)) {
+      return true;
+    }
+    return false;
+  }
+
   const DEFAULT_SETTINGS = {
     enabled: true,
+    disabledSites: [...DEFAULT_DISABLED_SITES],
     sourceLang: 'auto',
     targetLang: 'zh-TW',
     showTranslation: true,
@@ -102,6 +162,7 @@
   };
 
   let settings = { ...DEFAULT_SETTINGS };
+  let siteDisabled = isCurrentSiteDisabled(DEFAULT_DISABLED_SITES);
   let savedWordsSet = new Set();
   const savedWordsMap = new Map(); // normalizedWord -> 'new' | 'learning' | 'mastered'
 
@@ -810,6 +871,7 @@
 
   // Layer 1: Receive MAIN-world intercepted tracks & YouTube caption lists
   window.addEventListener(EVENT_IN, async (event) => {
+    if (siteDisabled) return;
     let msg;
     try {
       msg = typeof event.detail === 'string' ? JSON.parse(event.detail) : event.detail;
@@ -1019,6 +1081,7 @@
     if (!container) return;
 
     const readDomCaptions = () => {
+      if (siteDisabled) return;
       const hasTimedCues = getActiveCues().length > 0;
 
       if (hasTimedCues) {
@@ -1032,13 +1095,27 @@
       }
 
       const ignoreUiSel =
-        'button, a, input, select, textarea, [role="button"], [role="menu"], [role="menuitem"], [role="dialog"], .header-top, .player-surface, .vidy-controls-section, .ytp-chrome-bottom, .ytp-chrome-top, .vjs-control-bar, .jw-controls, .plyr__controls';
+        'button, a, input, select, textarea, h1, h2, h3, h4, article, header, footer, nav, figcaption, [role="heading"], [role="button"], [role="menu"], [role="menuitem"], [role="dialog"], .header-top, .player-surface, .vidy-controls-section, .ytp-chrome-bottom, .ytp-chrome-top, .vjs-control-bar, .jw-controls, .plyr__controls';
+      const vRect = activeVideo ? activeVideo.getBoundingClientRect() : null;
       const nodes = container.querySelectorAll(DOM_CAPTION_QUERY);
       const pieces = [];
       for (const node of nodes) {
         if (!node || node.id === HOST_ID) continue;
         if (node.closest && node.closest(`#${HOST_ID}`)) continue;
         if ((node.matches && node.matches(ignoreUiSel)) || (node.closest && node.closest(ignoreUiSel))) continue;
+        if (vRect && vRect.width > 0 && vRect.height > 0) {
+          const nr = node.getBoundingClientRect();
+          if (
+            nr.width <= 0 ||
+            nr.height <= 0 ||
+            nr.bottom < vRect.top - 12 ||
+            nr.top > vRect.bottom + 12 ||
+            nr.right < vRect.left - 12 ||
+            nr.left > vRect.right + 12
+          ) {
+            continue;
+          }
+        }
         const txt = Parser.cleanCueText(node.textContent || '');
         if (txt && txt.length <= 280) {
           markDetectedNativeCaptionNode(node);
@@ -3974,7 +4051,7 @@
         }
       }
 
-      if (!settings.enabled || !settings.shortcutsEnabled || !activeVideo) return;
+      if (siteDisabled || !settings.enabled || !settings.shortcutsEnabled || !activeVideo) return;
       if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
       if (isEditableEvent(e)) return;
 
@@ -4222,6 +4299,44 @@
     }
   }
 
+  function teardownOverlayForDisabledSite() {
+    if (domSubtitleObserver) {
+      domSubtitleObserver.disconnect();
+      domSubtitleObserver = null;
+    }
+    if (activeVideo && activeVideo.textTracks) {
+      for (let i = 0; i < activeVideo.textTracks.length; i++) {
+        const tt = activeVideo.textTracks[i];
+        if (hiddenByCueTapTracks.has(tt)) {
+          try {
+            tt.mode = 'showing';
+          } catch {
+            // Ignore
+          }
+          hiddenByCueTapTracks.delete(tt);
+        }
+      }
+    }
+    clearDetectedNativeCaptionAttrs(true);
+    const nativeStyle = document.getElementById(NATIVE_HIDE_STYLE_ID);
+    if (nativeStyle) nativeStyle.remove();
+    if (isWebFullscreen) {
+      isWebFullscreen = false;
+      clearWebFullscreenInDocument();
+    }
+    if (shadowHost && shadowHost.isConnected) {
+      shadowHost.remove();
+    }
+    translationQueue.clear();
+    clearTimeout(seekPretranslateTimer);
+    seekPretranslateTimer = null;
+    clearTimeout(urgentRetryTimer);
+    urgentRetryTimer = null;
+    domFallbackText = '';
+    activeVideo = null;
+    lastCueIndex = -1;
+  }
+
   // --- Chrome Runtime Messages ---
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -4229,7 +4344,20 @@
 
     if (message.type === 'SETTINGS_CHANGED' && message.settings) {
       const targetChanged = message.settings.targetLang !== settings.targetLang;
+      const wasDisabled = siteDisabled;
       settings = { ...DEFAULT_SETTINGS, ...message.settings };
+      siteDisabled = isCurrentSiteDisabled(settings.disabledSites);
+
+      if (siteDisabled) {
+        teardownOverlayForDisabledSite();
+        return;
+      }
+
+      if (wasDisabled && !siteDisabled) {
+        window.dispatchEvent(new CustomEvent(EVENT_READY));
+        scanForVideos();
+      }
+
       if (targetChanged) {
         translationMap.clear();
         transFailState.clear();
@@ -4246,6 +4374,8 @@
       renderCurrentSubtitle(true);
       return;
     }
+
+    if (siteDisabled) return;
 
     if (message.type === 'VOCAB_UPDATED' && Array.isArray(message.words)) {
       applyWordLevels(message.words, message.wordLevels);
@@ -4383,6 +4513,7 @@
   // --- Fullscreen & Video Watchdog ---
 
   function handleFullscreenChange() {
+    if (siteDisabled) return;
     if (activeVideo) {
       ensureOverlayMounted(activeVideo);
     }
@@ -4391,6 +4522,7 @@
   document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
 
   function scanForVideos() {
+    if (siteDisabled) return;
     const best = findBestVideo();
     if (best) {
       bindVideo(best);
@@ -4406,9 +4538,14 @@
       restoreSavedVideoSync()
     ]);
 
+    if (settingsResp?.topHost) {
+      topSiteHost = settingsResp.topHost;
+    }
     if (settingsResp?.ok && settingsResp.settings) {
       settings = { ...DEFAULT_SETTINGS, ...settingsResp.settings };
     }
+    siteDisabled = isCurrentSiteDisabled(settings.disabledSites);
+
     if (vocabResp?.ok && Array.isArray(vocabResp.vocab)) {
       applyWordLevels(
         vocabResp.vocab.map((c) => c.normalizedWord),
@@ -4416,16 +4553,12 @@
       );
     }
 
-    // Request buffered subtitles captured by MAIN-world page-bridge before document_idle
-    window.dispatchEvent(new CustomEvent(EVENT_READY));
-
-    scanForVideos();
     let videoScanTimer = null;
     const scheduleVideoScan = (scanTracksOnly) => {
-      if (videoScanTimer) return;
+      if (siteDisabled || videoScanTimer) return;
       videoScanTimer = setTimeout(() => {
         videoScanTimer = null;
-        if (document.hidden) return;
+        if (siteDisabled || document.hidden) return;
         if (!activeVideo || !activeVideo.isConnected) {
           activeVideo = null;
           scanForVideos();
@@ -4436,7 +4569,7 @@
     };
 
     videoObserver = new MutationObserver((mutations) => {
-      if (document.hidden) return;
+      if (siteDisabled || document.hidden) return;
       if (!activeVideo || !activeVideo.isConnected) {
         for (const m of mutations) {
           if (m.addedNodes && m.addedNodes.length) {
@@ -4461,15 +4594,24 @@
     });
     videoObserver.observe(document.documentElement, { childList: true, subtree: true });
 
-    // Periodic lightweight check for dynamically sized videos (skips when tab is hidden)
+    // Periodic lightweight check for dynamically sized videos (skips when tab is hidden or site is filtered)
     setInterval(() => {
-      if (document.hidden) return;
+      if (siteDisabled || document.hidden) return;
       if (!activeVideo || !activeVideo.isConnected) {
         scanForVideos();
       } else if (tracksMap.size === 0) {
         scanVideoTracks(activeVideo);
       }
     }, 3500);
+
+    if (siteDisabled) {
+      teardownOverlayForDisabledSite();
+      return;
+    }
+
+    // Request buffered subtitles captured by MAIN-world page-bridge before document_idle
+    window.dispatchEvent(new CustomEvent(EVENT_READY));
+    scanForVideos();
   }
 
   init();

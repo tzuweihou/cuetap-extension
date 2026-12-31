@@ -1,14 +1,18 @@
 import {
+  DEFAULT_DISABLED_SITES,
   DEFAULT_SETTINGS,
   SOURCE_LANGUAGES,
   TARGET_LANGUAGES,
   THEMES,
-  WATCH_MODES
+  WATCH_MODES,
+  isSiteDisabled,
+  normalizeSiteDomain
 } from '../shared/constants.js';
 import { isDue } from '../shared/srs.js';
 import { applyI18n, t } from '../shared/i18n.js';
 
 let currentSettings = { ...DEFAULT_SETTINGS };
+let activeSiteHost = '';
 
 const elEnabled = document.getElementById('toggle-enabled');
 const elSourceLang = document.getElementById('source-lang');
@@ -38,6 +42,9 @@ const elHoverGloss = document.getElementById('hover-gloss');
 const elShowFurigana = document.getElementById('show-furigana');
 const elStatusDot = document.getElementById('status-dot');
 const elStatusText = document.getElementById('status-text');
+const elSiteToggleRow = document.getElementById('site-toggle-row');
+const elSiteHostLabel = document.getElementById('site-host-label');
+const elSiteToggleBtn = document.getElementById('btn-site-toggle');
 const elVocabStats = document.getElementById('vocab-stats');
 const elVocabStatsBtn = document.getElementById('vocab-stats-btn');
 const elOpenSidepanel = document.getElementById('open-sidepanel');
@@ -155,11 +162,34 @@ async function openSidePanel(targetTab = '') {
   }
 }
 
+function updateSiteToggleUI() {
+  if (!elSiteToggleRow || !elSiteHostLabel || !elSiteToggleBtn) return;
+  if (!activeSiteHost) {
+    elSiteToggleRow.classList.add('hidden');
+    return;
+  }
+  const disabled = isSiteDisabled(activeSiteHost, currentSettings.disabledSites);
+  elSiteToggleRow.classList.remove('hidden');
+  elSiteHostLabel.textContent = activeSiteHost;
+  elSiteToggleBtn.textContent = disabled ? '在此網站啟用' : '此網站停用';
+  elSiteToggleBtn.classList.toggle('is-disabled', disabled);
+}
+
 async function checkActiveTabStatus() {
   try {
-    const resp = await chrome.runtime.sendMessage({ type: 'GET_ACTIVE_TRANSCRIPT' });
     const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    activeSiteHost = normalizeSiteDomain(activeTab?.url || '');
+    updateSiteToggleUI();
 
+    if (activeSiteHost && isSiteDisabled(activeSiteHost, currentSettings.disabledSites)) {
+      elStatusDot.classList.remove('active');
+      elStatusDot.classList.add('filtered');
+      elStatusText.textContent = `已過濾 ${activeSiteHost}（不顯示字幕）`;
+      return;
+    }
+    elStatusDot.classList.remove('filtered');
+
+    const resp = await chrome.runtime.sendMessage({ type: 'GET_ACTIVE_TRANSCRIPT' });
     if (resp?.ok && resp.transcript && resp.transcript.tabId === activeTab?.id && resp.transcript.cues?.length) {
       elStatusDot.classList.add('active');
       elStatusText.textContent = `已連線 · ${resp.transcript.trackLabel || '字幕軌'}（${resp.transcript.cues.length} 句）`;
@@ -358,6 +388,7 @@ async function init() {
 
       const resetPatch = {
         enabled: DEFAULT_SETTINGS.enabled,
+        disabledSites: [...DEFAULT_DISABLED_SITES],
         sourceLang: DEFAULT_SETTINGS.sourceLang,
         targetLang: DEFAULT_SETTINGS.targetLang,
         showTranslation: DEFAULT_SETTINGS.showTranslation,
@@ -383,6 +414,7 @@ async function init() {
       };
 
       await savePatch(resetPatch);
+      await checkActiveTabStatus();
       elResetBtn.classList.add('done');
       elResetBtn.textContent = t('resetDone', '已還原 ✓');
       setTimeout(() => {
@@ -391,6 +423,25 @@ async function init() {
       }, 2000);
     });
   }
+
+  elSiteToggleBtn?.addEventListener('click', async () => {
+    if (!activeSiteHost) return;
+    const list = Array.isArray(currentSettings.disabledSites)
+      ? [...currentSettings.disabledSites]
+      : [...DEFAULT_DISABLED_SITES];
+    const currentlyDisabled = isSiteDisabled(activeSiteHost, list);
+    let nextList;
+    if (currentlyDisabled) {
+      nextList = list.filter((entry) => {
+        const norm = normalizeSiteDomain(entry);
+        return norm && activeSiteHost !== norm && !activeSiteHost.endsWith(`.${norm}`);
+      });
+    } else {
+      nextList = [...new Set([...list, activeSiteHost])];
+    }
+    await savePatch({ disabledSites: nextList });
+    await checkActiveTabStatus();
+  });
 
   await Promise.all([checkActiveTabStatus(), loadVocabStats()]);
 }

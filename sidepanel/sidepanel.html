@@ -207,6 +207,19 @@
         <div class="save-msg" id="save-msg" aria-live="polite"></div>
 
         <div class="form-card">
+          <div class="filter-head">
+            <h2>網站過濾名單（停用字幕）</h2>
+            <button type="button" class="btn-link-subtle" id="btn-reset-sites">恢復預設</button>
+          </div>
+          <p class="hint">已預設過濾 Facebook / Instagram / TikTok / X / Threads / Reddit 等社群短影音網站，避免滑動態時跳出字幕。點「×」可恢復啟用，或輸入網域加入過濾。</p>
+          <div class="site-add-row">
+            <input type="text" id="input-disabled-site" class="input" placeholder="輸入網域（例如 facebook.com）">
+            <button type="button" class="btn-secondary" id="btn-add-site">加入</button>
+          </div>
+          <div class="site-chips" id="disabled-sites-list"></div>
+        </div>
+
+        <div class="form-card">
           <h2 data-i18n="backupHeading">生字本與設定備份</h2>
           <p class="hint" data-i18n="backupHint">一鍵匯出 JSON 檔案跨裝置移轉生字卡與外觀設定（絕不包含 API Key）；匯入時會智慧合併生字並保留現有金鑰。</p>
           <div class="backup-grid">

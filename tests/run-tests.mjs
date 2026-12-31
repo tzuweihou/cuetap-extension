@@ -758,7 +758,41 @@ assert.ok(
   'Service worker must report AI STT API errors directly instead of silently falling back to noisy local VAD'
 );
 
-console.log('✅ All 24 CueTap v1.6.3 verification suites passed!');
+// 25. v1.6.4 Default social/short-video site filtering, subdomain matching & live enable/disable contracts
+const { DEFAULT_DISABLED_SITES, normalizeSiteDomain, isSiteDisabled } = await import('../shared/constants.js');
+assert.ok(
+  DEFAULT_DISABLED_SITES.includes('facebook.com') &&
+    DEFAULT_DISABLED_SITES.includes('instagram.com') &&
+    DEFAULT_DISABLED_SITES.includes('tiktok.com') &&
+    DEFAULT_DISABLED_SITES.includes('x.com') &&
+    DEFAULT_DISABLED_SITES.includes('threads.net'),
+  'DEFAULT_DISABLED_SITES must filter major social/short-video feed sites by default'
+);
+assert.equal(normalizeSiteDomain('https://www.facebook.com/reel/123456'), 'facebook.com');
+assert.equal(normalizeSiteDomain('https://m.facebook.com/watch/'), 'm.facebook.com');
+assert.equal(isSiteDisabled('https://www.facebook.com/reel/123456', DEFAULT_DISABLED_SITES), true);
+assert.equal(isSiteDisabled('https://m.facebook.com/reel/999', DEFAULT_DISABLED_SITES), true);
+assert.equal(isSiteDisabled('https://www.instagram.com/reels/abc', DEFAULT_DISABLED_SITES), true);
+assert.equal(isSiteDisabled('https://www.tiktok.com/@user/video/1', DEFAULT_DISABLED_SITES), true);
+assert.equal(isSiteDisabled('https://notfacebook.com/watch', DEFAULT_DISABLED_SITES), false, 'Suffix collision must NOT match facebook.com');
+assert.equal(isSiteDisabled('https://www.youtube.com/watch?v=abc', DEFAULT_DISABLED_SITES), false, 'YouTube must remain enabled by default');
+assert.equal(isSiteDisabled('https://wmovies.cc/resident-evil-extinction/', DEFAULT_DISABLED_SITES), false, 'Video sites must remain enabled by default');
+assert.ok(
+  overlayCode.includes('function teardownOverlayForDisabledSite()') &&
+    overlayCode.includes('function isCurrentSiteDisabled(disabledSites)') &&
+    overlayCode.includes('if (siteDisabled) return;'),
+  'Overlay must enforce siteDisabled and tear down cleanly when toggled off'
+);
+assert.ok(
+  swCode.includes('topHost') && swCode.includes('siteDisabled'),
+  'Service worker must propagate topHost and siteDisabled status'
+);
+assert.ok(
+  popupCode.includes('btn-site-toggle') && sidepanelCode.includes('renderDisabledSites'),
+  'Popup must expose 1-click site toggle and Side Panel must render site filter chips'
+);
+
+console.log('✅ All 25 CueTap v1.6.4 verification suites passed!');
 
 
 

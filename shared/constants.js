@@ -10,8 +10,57 @@ export const LEGACY_STORAGE_KEYS = {
   VOCAB: 'lingoglass_vocab'
 };
 
+export const DEFAULT_DISABLED_SITES = [
+  'facebook.com',
+  'fb.watch',
+  'instagram.com',
+  'threads.net',
+  'threads.com',
+  'tiktok.com',
+  'x.com',
+  'twitter.com',
+  'reddit.com',
+  'pinterest.com',
+  'linkedin.com',
+  'line.me',
+  'dcard.tw',
+  'ptt.cc',
+  'shopee.tw'
+];
+
+export function normalizeSiteDomain(raw) {
+  let s = String(raw || '').trim().toLowerCase();
+  if (!s) return '';
+  if (s.includes('://')) {
+    try {
+      s = new URL(s).hostname.toLowerCase();
+    } catch {
+      return '';
+    }
+  } else {
+    s = s.split('/')[0].split(':')[0].trim();
+  }
+  s = s.replace(/^\.+|\.+$/g, '').replace(/^www\./, '');
+  if (!s || !/^[a-z0-9.-]+$/.test(s) || !s.includes('.')) return '';
+  return s;
+}
+
+export function isSiteDisabled(hostOrUrl, disabledSites) {
+  const list = Array.isArray(disabledSites) ? disabledSites : DEFAULT_DISABLED_SITES;
+  if (!list.length) return false;
+  const host = normalizeSiteDomain(hostOrUrl);
+  if (!host) return false;
+  for (const rawEntry of list) {
+    const entry = normalizeSiteDomain(rawEntry);
+    if (!entry) continue;
+    if (host === entry || host.endsWith(`.${entry}`)) return true;
+  }
+  return false;
+}
+
 export const DEFAULT_SETTINGS = {
   enabled: true,
+  disabledSites: [...DEFAULT_DISABLED_SITES],
   sourceLang: 'auto',
   targetLang: 'zh-TW',
   showTranslation: true,

@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS, LEGACY_STORAGE_KEYS, STORAGE_KEYS } from '../shared/constants.js';
+import { DEFAULT_SETTINGS, LEGACY_STORAGE_KEYS, STORAGE_KEYS, isSiteDisabled, normalizeSiteDomain } from '../shared/constants.js';
 import { createCard, getCardMastery, reviewCard, sanitizeThumbnail } from '../shared/srs.js';
 import { alignByTranscriptMatch, alignByVadCorrelation, buildSpeechEnvelopeFromSegments } from '../shared/sync-engine.js';
 
@@ -1665,7 +1665,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       switch (message?.type) {
         case 'GET_SETTINGS': {
           const settings = await getSettings();
-          sendResponse({ ok: true, settings });
+          const topHost = normalizeSiteDomain(sender?.tab?.url || '');
+          sendResponse({ ok: true, settings, topHost });
           return;
         }
         case 'UPDATE_SETTINGS': {
@@ -1920,16 +1921,29 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
         case 'GET_ACTIVE_FRAME_STATUS': {
           let tabId = message.tabId ?? sender?.tab?.id ?? null;
+          let tabUrl = sender?.tab?.url || '';
           if (tabId == null) {
             const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
             tabId = activeTab?.id ?? null;
+            tabUrl = activeTab?.url || '';
+          } else if (!tabUrl) {
+            const tabInfo = await chrome.tabs.get(tabId).catch(() => null);
+            tabUrl = tabInfo?.url || '';
           }
-          if (tabId == null) {
-            sendResponse({ ok: true, hasVideo: false });
+          const settings = await getSettings();
+          const siteHost = normalizeSiteDomain(tabUrl);
+          const siteDisabled = isSiteDisabled(siteHost, settings.disabledSites);
+          if (tabId == null || siteDisabled) {
+            sendResponse({ ok: true, hasVideo: false, siteHost, siteDisabled });
             return;
           }
           const frameResp = await sendToVideoFrame(tabId, { type: 'GET_FRAME_STATUS' });
-          sendResponse({ ok: true, ...(frameResp && typeof frameResp === 'object' ? frameResp : { hasVideo: false }) });
+          sendResponse({
+            ok: true,
+            siteHost,
+            siteDisabled: false,
+            ...(frameResp && typeof frameResp === 'object' ? frameResp : { hasVideo: false })
+          });
           return;
         }
         case 'UPDATE_ACTIVE_CUE': {

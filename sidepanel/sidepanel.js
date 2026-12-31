@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS, SUPPORT_LINKS } from '../shared/constants.js';
+import { DEFAULT_DISABLED_SITES, DEFAULT_SETTINGS, SUPPORT_LINKS, normalizeSiteDomain } from '../shared/constants.js';
 import { getCardMastery, isDue, previewIntervals, sanitizeThumbnail } from '../shared/srs.js';
 import { applyI18n, t } from '../shared/i18n.js';
 
@@ -997,7 +997,76 @@ function syncSettingsForm() {
   elShortcuts.checked = settings.shortcutsEnabled !== false;
   elSlowRate.value = String(settings.slowPlaybackRate || 0.72);
   toggleProviderFields();
+  renderDisabledSites();
 }
+
+const elDisabledSitesList = document.getElementById('disabled-sites-list');
+const elInputDisabledSite = document.getElementById('input-disabled-site');
+const elBtnAddSite = document.getElementById('btn-add-site');
+const elBtnResetSites = document.getElementById('btn-reset-sites');
+
+async function saveDisabledSites(nextList) {
+  const unique = [...new Set(nextList.map((d) => normalizeSiteDomain(d)).filter(Boolean))];
+  settings.disabledSites = unique;
+  renderDisabledSites();
+  await chrome.runtime.sendMessage({
+    type: 'UPDATE_SETTINGS',
+    payload: { disabledSites: unique }
+  });
+}
+
+function renderDisabledSites() {
+  if (!elDisabledSitesList) return;
+  clearEl(elDisabledSitesList);
+  const list = Array.isArray(settings.disabledSites) ? settings.disabledSites : DEFAULT_DISABLED_SITES;
+  if (!list.length) {
+    elDisabledSitesList.appendChild(createEl('span', 'hint', '目前沒有過濾任何網站（所有影音網站皆會啟用）'));
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  for (const domain of list) {
+    const chip = createEl('span', 'site-chip');
+    chip.appendChild(createEl('span', '', domain));
+    const delBtn = createEl('button', 'site-chip-del', '×');
+    delBtn.type = 'button';
+    delBtn.setAttribute('aria-label', `移除過濾 ${domain}`);
+    delBtn.title = `從過濾名單移除 ${domain}`;
+    delBtn.addEventListener('click', () => {
+      const next = list.filter((item) => item !== domain);
+      saveDisabledSites(next);
+    });
+    chip.appendChild(delBtn);
+    frag.appendChild(chip);
+  }
+  elDisabledSitesList.appendChild(frag);
+}
+
+async function handleAddDisabledSite() {
+  if (!elInputDisabledSite) return;
+  const domain = normalizeSiteDomain(elInputDisabledSite.value);
+  if (!domain) {
+    setStatusMessage('請輸入有效的網域名稱（例如 facebook.com）', 'err');
+    return;
+  }
+  const list = Array.isArray(settings.disabledSites) ? settings.disabledSites : [...DEFAULT_DISABLED_SITES];
+  if (!list.includes(domain)) {
+    await saveDisabledSites([...list, domain]);
+  }
+  elInputDisabledSite.value = '';
+  setStatusMessage(`已將 ${domain} 加入過濾名單 ✓`, 'ok', 2800);
+}
+
+elBtnAddSite?.addEventListener('click', handleAddDisabledSite);
+elInputDisabledSite?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    handleAddDisabledSite();
+  }
+});
+elBtnResetSites?.addEventListener('click', async () => {
+  await saveDisabledSites([...DEFAULT_DISABLED_SITES]);
+  setStatusMessage('已恢復預設社群網站過濾名單 ✓', 'ok', 2800);
+});
 
 function buildSettingsPatchFromForm() {
   return {
