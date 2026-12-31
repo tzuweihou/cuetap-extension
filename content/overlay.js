@@ -1092,15 +1092,20 @@
           // Ignore
         }
       }
-      // Fallback for single-active-cue tracks
-      if (!getActiveCues().length && tt.activeCues && tt.activeCues.length) {
-        const liveText = Array.from(tt.activeCues)
-          .map((c) => Parser.cleanCueText(c.text))
-          .filter(Boolean)
-          .join(' ');
-        if (liveText && liveText !== domFallbackText) {
+      // Fallback for single-active-cue tracks (clear immediately during silent pauses)
+      if (!getActiveCues().length) {
+        const liveText =
+          tt.activeCues && tt.activeCues.length
+            ? Array.from(tt.activeCues)
+                .map((c) => Parser.cleanCueText(c.text))
+                .filter(Boolean)
+                .join(' ')
+            : '';
+        if (liveText !== domFallbackText) {
           domFallbackText = liveText;
-          translateUrgentLine(liveText);
+          if (liveText) {
+            translateUrgentLine(liveText);
+          }
           renderCurrentSubtitle(true);
         }
       }
@@ -3515,19 +3520,7 @@
     const cues = getActiveCues();
     if (cues.length && activeVideo) {
       const activeIdx = Parser.findActiveCueIndex(cues, activeVideo.currentTime, offsetSec, syncRate);
-      if (activeIdx >= 0 && cues[activeIdx]) {
-        return cues[activeIdx].text;
-      }
-      const nearestIdx = Parser.findNearestCueIndex(cues, activeVideo.currentTime, offsetSec, syncRate);
-      if (nearestIdx >= 0 && cues[nearestIdx]) {
-        const cueTime = videoToCueTime(activeVideo.currentTime);
-        if (cueTime >= cues[nearestIdx].start && cueTime - cues[nearestIdx].end <= 5.0) {
-          return cues[nearestIdx].text;
-        }
-      }
-    }
-    if (cues.length && lastCueIndex >= 0 && cues[lastCueIndex]) {
-      return cues[lastCueIndex].text;
+      return activeIdx >= 0 && cues[activeIdx] ? cues[activeIdx].text : '';
     }
     return domFallbackText || '';
   }

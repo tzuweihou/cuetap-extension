@@ -843,7 +843,22 @@ assert.ok(
   'overlay.js must support same-origin YouTube fetch, Shorts player container, and explicit player DOM caption fallback'
 );
 
-console.log('✅ All 27 CueTap v1.6.6 store-release verification suites passed!');
+// 28. v1.6.7 Exact cue pause clearing (subtitles hide immediately during silent movie gaps)
+const pauseTestCues = [
+  { start: 10.0, end: 12.0, text: 'First line.' },
+  { start: 16.0, end: 18.0, text: 'Second line after 4s silence.' }
+];
+assert.equal(Parser.findActiveCueIndex(pauseTestCues, 11.0, 0, 1), 0, 'Cue 0 must be active inside [10, 12]');
+assert.equal(Parser.findActiveCueIndex(pauseTestCues, 12.3, 0, 1), -1, 'Silent gap at 12.3s must clear subtitle');
+assert.equal(Parser.findActiveCueIndex(pauseTestCues, 15.5, 0, 1), -1, 'Silent gap at 15.5s must remain clear');
+assert.equal(Parser.findActiveCueIndex(pauseTestCues, 16.2, 0, 1), 1, 'Cue 1 must appear at 16.2s');
+assert.ok(
+  !overlayCode.includes('cueTime - cues[nearestIdx].end <= 5.0') &&
+    overlayCode.includes('return activeIdx >= 0 && cues[activeIdx] ? cues[activeIdx].text : \'\';'),
+  'Overlay getCurrentOriginalText must follow exact cue [start, end] timing with zero lingering hangover'
+);
+
+console.log('✅ All 28 CueTap v1.6.7 store-release verification suites passed!');
 
 
 
