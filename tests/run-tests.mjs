@@ -809,7 +809,41 @@ assert.ok(
   'Service worker must reject Auto-Sync gracefully on restricted browser pages and filtered sites'
 );
 
-console.log('✅ All 26 CueTap v1.6.5 store-release verification suites passed!');
+// 27. v1.6.6 YouTube 2026 PO-token timedtext capture, XSSI/large-header json3, XHR arraybuffer & SPA re-binding
+const paddedPens = Array.from({ length: 60 }, (_, i) => ({ szPenSize: 100 + i, fcForeColor: 16777215 }));
+const xssiLargeJson3 =
+  ")]}'\n" +
+  JSON.stringify({
+    wireMagic: 'pb3',
+    pens: paddedPens,
+    events: [
+      { tStartMs: 1200, dDurationMs: 2400, segs: [{ utf8: 'Stay hungry, ' }, { utf8: 'stay foolish.' }] },
+      { tStartMs: 4000, dDurationMs: 2200, segs: [{ utf8: 'Thank you all very much.' }] }
+    ]
+  });
+assert.ok(xssiLargeJson3.indexOf('"events"') > 1800, 'Test fixture must push "events" past 1800 chars');
+const ytParsed = Parser.parseSubtitles(xssiLargeJson3, 'https://www.youtube.com/api/timedtext?v=abc&pot=xyz&fmt=json3');
+assert.equal(ytParsed.length, 2, 'XSSI-prefixed large-header YouTube json3 must parse all cues');
+assert.equal(ytParsed[0].text, 'Stay hungry, stay foolish.');
+
+const pageBridgeCode = fs.readFileSync(path.join(ROOT, 'content/page-bridge.js'), 'utf8');
+assert.ok(
+  pageBridgeCode.includes("rType === 'arraybuffer'") &&
+    pageBridgeCode.includes("rType === 'json'") &&
+    pageBridgeCode.includes('"wireMagic"') &&
+    pageBridgeCode.includes("mp.loadModule('captions')") &&
+    pageBridgeCode.includes('recordYouTubePotFromUrl') &&
+    pageBridgeCode.includes("origFetch(url, { credentials: 'include' })"),
+  'page-bridge.js must intercept XHR arraybuffer/json, detect wireMagic json3, activate YouTube captions module, and fetch timedtext in-page with credentials'
+);
+assert.ok(
+  overlayCode.includes('async function fetchYouTubeCaptionText(url)') &&
+    overlayCode.includes('#shorts-player') &&
+    overlayCode.includes('explicitCaptionSel'),
+  'overlay.js must support same-origin YouTube fetch, Shorts player container, and explicit player DOM caption fallback'
+);
+
+console.log('✅ All 27 CueTap v1.6.6 store-release verification suites passed!');
 
 
 

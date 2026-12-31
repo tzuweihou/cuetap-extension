@@ -130,7 +130,10 @@
   function parseYouTubeJson3(content) {
     let data;
     try {
-      data = typeof content === 'string' ? JSON.parse(content) : content;
+      data =
+        typeof content === 'string'
+          ? JSON.parse(content.replace(/^\uFEFF/, '').replace(/^\)\]\}'\s*/, ''))
+          : content;
     } catch {
       return [];
     }
@@ -335,10 +338,16 @@
   }
 
   function detectFormat(content, url = '') {
-    const trimmed = String(content || '').replace(/^\uFEFF/, '').trimStart();
+    const trimmed = String(content || '')
+      .replace(/^\uFEFF/, '')
+      .replace(/^\)\]\}'\s*/, '')
+      .trimStart();
     const lowerUrl = String(url || '').toLowerCase();
 
-    if (trimmed.startsWith('{') && (trimmed.includes('"events"') || lowerUrl.includes('fmt=json3'))) {
+    if (
+      trimmed.startsWith('{') &&
+      (trimmed.includes('"events"') || trimmed.includes('"wireMagic"') || lowerUrl.includes('fmt=json3'))
+    ) {
       return 'json3';
     }
     if (trimmed.startsWith('WEBVTT') || lowerUrl.includes('.vtt')) {

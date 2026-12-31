@@ -883,9 +883,17 @@
     if (msg.kind === 'VIDEO_NAVIGATED') {
       currentYoutubeVideoId = '';
       resetTracksForNavigation();
+      activeVideo = null;
       setTimeout(() => {
         restoreSavedVideoSync();
-      }, 180);
+        scanForVideos();
+      }, 200);
+      setTimeout(() => {
+        if (!activeVideo || !activeVideo.isConnected) {
+          activeVideo = null;
+        }
+        scanForVideos();
+      }, 1000);
       return;
     }
 
@@ -940,7 +948,7 @@
       // Choose best source track: prefer manual (non-asr) track matching sourceLang, or English, or first
       const preferred = selectBestYouTubeTrack(msg.tracks);
       if (preferred && preferred.baseUrl) {
-        await fetchAndRegisterYouTubeTrack(preferred, msg.videoId);
+        await fetchAndRegisterYouTubeTrack(preferred, msg.videoId, msg.pot || '', msg.potc || '');
       }
     }
   });
@@ -956,13 +964,40 @@
     return nonTarget || pool[0];
   }
 
-  async function fetchAndRegisterYouTubeTrack(track, videoId) {
+  async function fetchYouTubeCaptionText(url) {
+    try {
+      const sameOriginResp = await fetch(url, { credentials: 'include' });
+      if (sameOriginResp && sameOriginResp.ok) {
+        const txt = await sameOriginResp.text();
+        if (txt && txt.trim().length > 10) return txt;
+      }
+    } catch {
+      // Fall back to background fetch below
+    }
+    try {
+      const resp = await sendRuntimeMessage({ type: 'FETCH_SUBTITLE_URL', url });
+      if (resp?.ok && resp.text && resp.text.trim().length > 10) return resp.text;
+    } catch {
+      // Ignore
+    }
+    return '';
+  }
+
+  async function fetchAndRegisterYouTubeTrack(track, videoId, pot = '', potc = '') {
     try {
       const u = new URL(track.baseUrl);
+      if (pot && !u.searchParams.get('pot')) {
+        u.searchParams.set('pot', pot);
+        if (potc) u.searchParams.set('potc', potc);
+      }
       u.searchParams.set('fmt', 'json3');
-      const resp = await sendRuntimeMessage({ type: 'FETCH_SUBTITLE_URL', url: u.toString() });
-      if (resp?.ok && resp.text) {
-        const cues = Parser.parseSubtitles(resp.text, u.toString());
+      let rawText = await fetchYouTubeCaptionText(u.toString());
+      if (!rawText) {
+        u.searchParams.delete('fmt');
+        rawText = await fetchYouTubeCaptionText(u.toString());
+      }
+      if (rawText) {
+        const cues = Parser.parseSubtitles(rawText, u.toString());
         if (cues.length) {
           registerTrack({
             id: `yt:${videoId}:${track.languageCode}:${track.kind}`,
@@ -1096,6 +1131,8 @@
 
       const ignoreUiSel =
         'button, a, input, select, textarea, h1, h2, h3, h4, article, header, footer, nav, figcaption, [role="heading"], [role="button"], [role="menu"], [role="menuitem"], [role="dialog"], .header-top, .player-surface, .vidy-controls-section, .ytp-chrome-bottom, .ytp-chrome-top, .vjs-control-bar, .jw-controls, .plyr__controls';
+      const explicitCaptionSel =
+        '.ytp-caption-segment, .jw-text-track-cue, .jw-captions-text, .vjs-text-track-cue, .art-subtitle, .plyr__caption, .shaka-text-container span, .player-timedtext-text-container, .dss-subtitle-renderer-cue, .atvwebplayersdk-captions-text, [data-testid="caption_renderer"], [data-purpose="captions-cue-text"], .dplayer-subtitle, .vidy-cue, .vidy-captions, .vtt-cue';
       const vRect = activeVideo ? activeVideo.getBoundingClientRect() : null;
       const nodes = container.querySelectorAll(DOM_CAPTION_QUERY);
       const pieces = [];
@@ -1103,7 +1140,8 @@
         if (!node || node.id === HOST_ID) continue;
         if (node.closest && node.closest(`#${HOST_ID}`)) continue;
         if ((node.matches && node.matches(ignoreUiSel)) || (node.closest && node.closest(ignoreUiSel))) continue;
-        if (vRect && vRect.width > 0 && vRect.height > 0) {
+        const isExplicit = Boolean(node.matches && node.matches(explicitCaptionSel));
+        if (!isExplicit && vRect && vRect.width > 0 && vRect.height > 0) {
           const nr = node.getBoundingClientRect();
           if (
             nr.width <= 0 ||
@@ -1163,6 +1201,7 @@
       subtree: true,
       characterData: true
     });
+    readDomCaptions();
   }
 
   // --- Video Discovery & Mounting ---
@@ -1204,7 +1243,7 @@
 
     // Prefer known player root containers (always starting from parent so <video> itself is never matched)
     const known = startEl.closest(
-      '#movie_player, .html5-video-player, #vidy-player-wrapper, .vidy-container, .vidy, .jwplayer, .video-js, .art-video-player, .plyr, .dplayer, .xgplayer, [id*="player" i], [class*="player" i]'
+      '#movie_player, #shorts-player, .html5-video-player, #vidy-player-wrapper, .vidy-container, .vidy, .jwplayer, .video-js, .art-video-player, .plyr, .dplayer, .xgplayer, [id*="player" i], [class*="player" i]'
     );
     if (known && isValidContainerBox(known)) {
       return known;
@@ -4354,7 +4393,15 @@
       }
 
       if (wasDisabled && !siteDisabled) {
-        window.dispatchEvent(new CustomEvent(EVENT_READY));
+        window.dispatchEvent(
+          new CustomEvent(EVENT_READY, {
+            detail: JSON.stringify({
+              enabled: Boolean(settings.enabled),
+              sourceLang: settings.sourceLang || 'auto',
+              targetLang: settings.targetLang || 'zh-TW'
+            })
+          })
+        );
         scanForVideos();
       }
 
@@ -4610,7 +4657,15 @@
     }
 
     // Request buffered subtitles captured by MAIN-world page-bridge before document_idle
-    window.dispatchEvent(new CustomEvent(EVENT_READY));
+    window.dispatchEvent(
+      new CustomEvent(EVENT_READY, {
+        detail: JSON.stringify({
+          enabled: Boolean(settings.enabled),
+          sourceLang: settings.sourceLang || 'auto',
+          targetLang: settings.targetLang || 'zh-TW'
+        })
+      })
+    );
     scanForVideos();
   }
 

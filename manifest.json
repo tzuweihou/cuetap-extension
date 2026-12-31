@@ -3,7 +3,7 @@
   "default_locale": "zh_TW",
   "name": "__MSG_extName__",
   "short_name": "CueTap",
-  "version": "1.6.5",
+  "version": "1.6.6",
   "minimum_chrome_version": "116",
   "homepage_url": "https://github.com/tzuweihou/cuetap-extension",
   "description": "__MSG_extDescription__",
