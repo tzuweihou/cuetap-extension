@@ -289,7 +289,11 @@ elSpAutoSyncBtn?.addEventListener('click', async () => {
           ? `${providerName}語音節奏對齊`
           : '本機波形對齊';
       const sample = resp.matchedText ? ` · "${resp.matchedText.slice(0, 22)}…"` : '';
-      setSyncStatusLine(`已矯正 ${sign}${resp.offsetSec.toFixed(1)}s（${tag}${sample}）✓`, 'ok');
+      if (resp.alreadySynced) {
+        setSyncStatusLine(`目前字幕已同步（偏差 ${sign}${resp.offsetSec.toFixed(1)}s · ${tag}${sample}）✓`, 'ok');
+      } else {
+        setSyncStatusLine(`已矯正 ${sign}${resp.offsetSec.toFixed(1)}s（${tag}${sample}）✓`, 'ok');
+      }
     } else {
       setSyncStatusLine(resp?.error || '自動對軸失敗，請點擊下方台詞旁的「對齊」手動快校', 'err');
     }

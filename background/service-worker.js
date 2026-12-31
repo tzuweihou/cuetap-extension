@@ -1212,7 +1212,14 @@ async function postWhisperTranscription(endpoint, apiKey, model, audioBase64, mi
     return postWhisperTranscription(endpoint, apiKey, model, audioBase64, mimeType, langHint, false, timeoutMs);
   }
   if (!resp.ok) {
-    throw new Error(`Whisper HTTP ${resp.status}`);
+    let detail = '';
+    try {
+      const errJson = await resp.json();
+      detail = errJson?.error?.message ? ` (${String(errJson.error.message).slice(0, 100)})` : '';
+    } catch {
+      // Ignore parse error
+    }
+    throw new Error(`Whisper HTTP ${resp.status}${detail}`);
   }
   return parseWhisperVerboseResponse(await resp.json());
 }
@@ -1274,7 +1281,14 @@ Keep the original spoken language. Exclude sound effects or music.`;
     })
   }, 25000);
   if (!resp.ok) {
-    throw new Error(`Gemini Audio HTTP ${resp.status}`);
+    let detail = '';
+    try {
+      const errJson = await resp.json();
+      detail = errJson?.error?.message ? ` (${String(errJson.error.message).slice(0, 100)})` : '';
+    } catch {
+      // Ignore parse error
+    }
+    throw new Error(`Gemini Audio HTTP ${resp.status}${detail}`);
   }
   const data = await resp.json();
   const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
@@ -1318,7 +1332,10 @@ async function handleRunAutoSync(message, sender) {
     const settings = await getSettings();
     const beforeCtx = await sendToVideoFrame(tabId, { type: 'GET_SYNC_CONTEXT' });
     if (!beforeCtx?.hasVideo) {
-      return { ok: false, error: '目前分頁尚未偵測到影片播放器' };
+      return {
+        ok: false,
+        error: '目前分頁尚未偵測到影片播放器（若剛更新或重新載入 CueTap，請先按 F5 重新整理此影片分頁）'
+      };
     }
     if (beforeCtx.paused) {
       return { ok: false, error: '請先播放影片（不要暫停），再按自動對軸' };
@@ -1456,8 +1473,9 @@ async function handleRunAutoSync(message, sender) {
                 currentOffsetSec: beforeCtx.offsetSec,
                 currentSyncRate: beforeCtx.syncRate,
                 playbackRate,
-                minScore: 0.28,
-                minZScore: 2.2,
+                minScore: 0.30,
+                minZScore: 2.3,
+                minPeakMargin: 0.05,
                 methodTag: 'ai-vad'
               });
               if (aiVadRes.ok) {
@@ -1471,33 +1489,41 @@ async function handleRunAutoSync(message, sender) {
       }
     }
 
-    // Fallback to local offline FFT VAD correlation if AI STT wasn't used or didn't find a match
-    if (!result?.ok && Array.isArray(capture.vadEnvelope) && capture.vadEnvelope.length >= 25) {
+    // If user configured an AI STT provider and the API call itself failed, report the exact API error
+    // instead of silently letting noisy local VAD jump to a bogus offset!
+    if (useAiStt && sttError && !result?.ok) {
+      return {
+        ok: false,
+        error: `AI 自動對軸失敗（${sttProvider.toUpperCase()}：${sttError}）。為避免誤調已保留原時間軸，請至側欄「AI 設定」檢查金鑰或點「測試連線」`
+      };
+    }
+
+    // Offline local FFT VAD correlation (only when no AI STT key is configured)
+    if (!useAiStt && !result?.ok && Array.isArray(capture.vadEnvelope) && capture.vadEnvelope.length >= 25) {
       const vadRes = alignByVadCorrelation(
         capture.vadEnvelope,
         effectiveFrameMs,
         beforeCtx.cues,
         exactCaptureStartVideoTime,
         {
-          maxShiftSec: 60,
+          maxShiftSec: 30,
           currentOffsetSec: beforeCtx.offsetSec,
           currentSyncRate: beforeCtx.syncRate,
           playbackRate,
-          minScore: 0.30,
-          minZScore: 2.4
+          minScore: 0.38,
+          minZScore: 2.8,
+          minPeakMargin: 0.09
         }
       );
-      if (vadRes.ok) {
-        result = vadRes;
-      } else if (!result) {
-        result = vadRes;
-      }
+      result = vadRes;
     }
 
     if (!result?.ok) {
+      const heardPreview = sttOut?.segments?.[0]?.text
+        ? `（聽到：「${sttOut.segments[0].text.slice(0, 28)}」）`
+        : '';
       const baseReason = result?.reason || '無法在目前片段找到足夠語音特徵，請於角色說話時再試一次';
-      const reason = sttError ? `AI 語音辨識失敗（${sttError}），且${baseReason}` : baseReason;
-      return { ok: false, error: reason };
+      return { ok: false, error: `${baseReason}${heardPreview}` };
     }
 
     // Apply corrected offset to the video overlay immediately
@@ -1539,6 +1565,7 @@ async function handleRunAutoSync(message, sender) {
       ok: true,
       offsetSec: finalOffset,
       syncRate: finalRate,
+      alreadySynced: Boolean(result.alreadySynced),
       anchorCount: finalAnchors.length,
       method: result.method,
       wordAnchored: Boolean(result.wordAnchored),

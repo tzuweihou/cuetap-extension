@@ -686,7 +686,79 @@ assert.ok(
   'Popup and Side Panel must surface Auto-Sync provider and matchedText diagnostics'
 );
 
-console.log('✅ All 23 CueTap v1.6.2 verification suites passed!');
+// 24. v1.6.3 Context invalidation handling, single-burst/multi-peak VAD guards, already-synced protection & repeated-line proximity
+// 24a. Single-burst VAD clip must be rejected instead of jumping randomly across a sparse movie
+const sparseCues = [
+  { start: 75.0, end: 77.2, text: 'Random earlier line.' },
+  { start: 102.0, end: 104.2, text: 'Only one line spoken right now.' },
+  { start: 128.0, end: 130.2, text: 'Random later line.' }
+];
+const singleBurstEnv = Array.from({ length: 120 }, (_, i) => (i >= 20 && i <= 42 ? 0.9 : 0.05));
+const singleBurstRes = alignByVadCorrelation(singleBurstEnv, 100, sparseCues, 100.0);
+assert.equal(singleBurstRes.ok, false, 'Single-burst offline VAD clip must be rejected to prevent false jumps');
+
+// 24b. Already-synced dialogue with identical rhythm 22s earlier must NOT jump -22s
+const repeatedRhythmCues = [
+  { start: 79.0, end: 81.0, text: 'Earlier line A.' },
+  { start: 84.0, end: 86.2, text: 'Earlier line B.' },
+  { start: 101.0, end: 103.0, text: 'Current line A.' },
+  { start: 106.0, end: 108.2, text: 'Current line B.' }
+];
+const syncedEnv = Array.from({ length: 120 }, (_, i) => {
+  const t = 100 + i * 0.1;
+  return (t >= 101.0 && t <= 103.0) || (t >= 106.0 && t <= 108.2) ? 0.92 : 0.05;
+});
+const syncedVadRes = alignByVadCorrelation(syncedEnv, 100, repeatedRhythmCues, 100.0);
+if (syncedVadRes.ok) {
+  assert.ok(
+    Math.abs(syncedVadRes.offsetSec) <= 0.5 && syncedVadRes.alreadySynced === true,
+    `Already-synced VAD must stay near 0s (not jump -22s), got ${syncedVadRes.offsetSec}`
+  );
+}
+
+// 24c. Repeated identical movie line ("Lat. 35, long. 114. Calling any survivors.") must pick the closer occurrence
+const repeatCues = [
+  { start: 300.0, end: 304.0, text: 'Lat. 35, long. 114. Calling any survivors.' },
+  { start: 1933.0, end: 1937.0, text: 'Lat. 35, long. 114. Calling any survivors.' }
+];
+const repeatRes = alignByTranscriptMatch(
+  [{ start: 0.5, end: 4.0, text: 'Lat 35 long 114 calling any survivors' }],
+  repeatCues,
+  1932.5,
+  {
+    maxSearchSec: 2000,
+    words: [
+      { word: 'Lat', start: 0.5, end: 0.8 },
+      { word: '35', start: 0.8, end: 1.2 },
+      { word: 'long', start: 1.2, end: 1.5 },
+      { word: '114', start: 1.5, end: 2.0 },
+      { word: 'calling', start: 2.1, end: 2.5 },
+      { word: 'any', start: 2.5, end: 2.8 },
+      { word: 'survivors', start: 2.8, end: 3.5 }
+    ]
+  }
+);
+assert.equal(repeatRes.ok, true, 'Repeated phrase match should succeed');
+assert.ok(
+  Math.abs(repeatRes.offsetSec) <= 0.5 && repeatRes.alreadySynced === true,
+  `Repeated phrase must anchor to closer occurrence (offset ~0s), got ${repeatRes.offsetSec}`
+);
+
+// 24d. Code contracts for Extension context invalidated UX & no silent local VAD fallback on AI error
+assert.ok(
+  overlayCode.includes('runtimeContextInvalidated') &&
+    overlayCode.includes('CONTEXT_INVALIDATED_MSG') &&
+    overlayCode.includes('CueTap 已更新，請按 F5 重新整理頁面以恢復翻譯'),
+  'Overlay must detect Extension context invalidated and display clear F5 reload prompt'
+);
+assert.ok(
+  swCode.includes('if (useAiStt && sttError && !result?.ok)') &&
+    swCode.includes('if (!useAiStt && !result?.ok') &&
+    swCode.includes('alreadySynced: Boolean(result.alreadySynced)'),
+  'Service worker must report AI STT API errors directly instead of silently falling back to noisy local VAD'
+);
+
+console.log('✅ All 24 CueTap v1.6.3 verification suites passed!');
 
 
 

@@ -316,7 +316,11 @@ async function init() {
             ? `${providerName}節奏`
             : '本機波形';
         const sample = resp.matchedText ? ` · "${resp.matchedText.slice(0, 18)}…"` : '';
-        showSyncFeedback(`已矯正 ${sign}${resp.offsetSec.toFixed(1)}s（${modeTag}${sample}）✓`, 'ok');
+        if (resp.alreadySynced) {
+          showSyncFeedback(`目前字幕已同步（偏差 ${sign}${resp.offsetSec.toFixed(1)}s · ${modeTag}${sample}）✓`, 'ok');
+        } else {
+          showSyncFeedback(`已矯正 ${sign}${resp.offsetSec.toFixed(1)}s（${modeTag}${sample}）✓`, 'ok');
+        }
       } else {
         showSyncFeedback(resp?.error || '自動對軸失敗，請改用側欄「對齊此句」', 'err');
       }

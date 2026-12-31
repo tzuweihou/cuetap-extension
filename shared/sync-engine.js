@@ -324,9 +324,14 @@ export function alignByTranscriptMatch(segments, cues, captureStartVideoTime, op
       let secondScore = 0;
       for (const cand of candidates) {
         const sim = tokenSimilarity(seg.tokens, cand.tokens);
-        if (sim > (best?.sim || 0)) {
-          secondScore = best?.sim || 0;
-          best = { sim, cand };
+        const dist = Math.abs(cand.start - centerCueTime);
+        if (
+          !best ||
+          sim > best.sim + 0.015 ||
+          (Math.abs(sim - best.sim) <= 0.015 && dist < best.dist)
+        ) {
+          if (best && best.sim > secondScore) secondScore = best.sim;
+          best = { sim, cand, dist };
         } else if (sim > secondScore) {
           secondScore = sim;
         }
@@ -340,10 +345,11 @@ export function alignByTranscriptMatch(segments, cues, captureStartVideoTime, op
         const uniqueness = Math.max(0.45, best.sim - secondScore * 0.55);
         const onsetWeight = seg.start >= 0.25 ? 1.25 : 0.78;
         const probeWeight = seg.isWordProbe ? 1.15 : seg.isCombined ? 1.1 : 1;
+        const proxFactor = 0.85 + 0.15 / (1 + Math.abs(offsetSec - currentOffsetSec) / 240);
         votes.push({
           offsetSec,
           sim: best.sim,
-          weight: best.sim * best.sim * lengthFactor * uniqueness * onsetWeight * probeWeight,
+          weight: best.sim * best.sim * lengthFactor * uniqueness * onsetWeight * probeWeight * proxFactor,
           segText: seg.text,
           cueText: best.cand.text,
           hasWordTimestamps: words.length > 0
@@ -388,10 +394,12 @@ export function alignByTranscriptMatch(segments, cues, captureStartVideoTime, op
     return { ok: false, reason: '語音比對信心度偏低，請在對話較清楚的片段重試' };
   }
 
+  const finalOffsetSec = roundTo(weightedOffset, 2);
   return {
     ok: true,
-    offsetSec: roundTo(weightedOffset, 2),
+    offsetSec: finalOffsetSec,
     syncRate: currentSyncRate,
+    alreadySynced: Math.abs(finalOffsetSec - currentOffsetSec) <= 0.4,
     confidence,
     wordAnchored: words.length > 0,
     matchedText: topVote.segText.slice(0, 60),
@@ -401,18 +409,59 @@ export function alignByTranscriptMatch(segments, cues, captureStartVideoTime, op
 }
 
 /**
+ * Counts distinct speech bursts (separated by >= 0.3s low-energy gaps) so
+ * single-burst clips cannot produce ambiguous matches across sparse movie tracks.
+ */
+function countDistinctSpeechBursts(vadEnvelope, meanA, stdA, dtSec) {
+  const highTh = meanA + 0.35 * stdA;
+  const lowTh = meanA + 0.1 * stdA;
+  const minBurstFrames = Math.max(2, Math.round(0.2 / dtSec));
+  const minGapFrames = Math.max(2, Math.round(0.3 / dtSec));
+
+  let bursts = 0;
+  let inBurst = false;
+  let burstLen = 0;
+  let gapLen = minGapFrames;
+
+  for (let i = 0; i < vadEnvelope.length; i++) {
+    const v = Number(vadEnvelope[i]) || 0;
+    if (!inBurst) {
+      if (v >= highTh && gapLen >= minGapFrames) {
+        inBurst = true;
+        burstLen = 1;
+      } else {
+        gapLen++;
+      }
+    } else {
+      if (v >= lowTh) {
+        burstLen++;
+      } else {
+        if (burstLen >= minBurstFrames) bursts++;
+        inBurst = false;
+        burstLen = 0;
+        gapLen = 1;
+      }
+    }
+  }
+  if (inBurst && burstLen >= minBurstFrames) bursts++;
+  return bursts;
+}
+
+/**
  * Aligns a 0..1 Voice Activity Detection envelope (sampled every frameMs)
  * against subtitle cue speech-presence + onset edges using Normalized Cross-Correlation (NCC)
- * with strict z-score peak validation to prevent random noise false positives.
+ * with strict z-score, second-peak uniqueness margin, burst-count, and already-in-sync protection.
  */
 export function alignByVadCorrelation(vadEnvelope, frameMs, cues, captureStartVideoTime, options = {}) {
-  const maxShiftSec = options.maxShiftSec ?? 60;
+  const isAiVad = options.methodTag === 'ai-vad';
+  const maxShiftSec = options.maxShiftSec ?? (isAiVad ? 60 : 30);
   const currentOffsetSec = Number(options.currentOffsetSec) || 0;
   const currentSyncRate = Number(options.currentSyncRate) || 1;
   const rawPlaybackRate = Number(options.playbackRate) || 1;
   const playbackRate = rawPlaybackRate >= 0.25 && rawPlaybackRate <= 4 ? rawPlaybackRate : 1;
-  const minScore = options.minScore ?? 0.30;
-  const minZScore = options.minZScore ?? 2.4;
+  const minScore = options.minScore ?? (isAiVad ? 0.30 : 0.38);
+  const minZScore = options.minZScore ?? (isAiVad ? 2.3 : 2.8);
+  const minPeakMargin = options.minPeakMargin ?? (isAiVad ? 0.05 : 0.09);
 
   if (!Array.isArray(vadEnvelope) || vadEnvelope.length < 25 || !Array.isArray(cues) || !cues.length) {
     return { ok: false, reason: '收音長度不足或無字幕資料' };
@@ -443,6 +492,16 @@ export function alignByVadCorrelation(vadEnvelope, frameMs, cues, captureStartVi
     return { ok: false, reason: '此片段人聲停頓不明顯（靜音或背景音樂過大），請於角色對話段落重試' };
   }
   const normA = Math.sqrt(normA2);
+
+  // Require at least 2 distinct speech bursts so a single sentence cannot falsely match any random cue in the movie
+  const burstCount = countDistinctSpeechBursts(vadEnvelope, meanA, stdA, dtSec);
+  if (burstCount < 2) {
+    return {
+      ok: false,
+      reason:
+        '此片段僅偵測到單段人聲，本機波形無法唯一辨識時間差。請在連續多句對話段落重試，或至側欄設定免費 Groq API Key 啟用高精度 AI 詞級自動對軸！'
+    };
+  }
 
   // Smooth onsetA by 3-tap kernel so ±0.1s jitter still correlates sharply
   const smoothOnsetA = new Float64Array(n);
@@ -537,29 +596,74 @@ export function alignByVadCorrelation(vadEnvelope, frameMs, cues, captureStartVi
   const stdScore = Math.sqrt(Math.max(1e-8, scoreSqSum / count - meanScore * meanScore));
   const zScore = (bestScore - meanScore) / stdScore;
 
-  if (bestLag < 0 || bestScore < minScore || zScore < minZScore) {
+  // Check second-highest independent peak (>= 2.5s away) to reject ambiguous multi-peak matches
+  const excludeFrames = Math.max(3, Math.ceil(2.5 / dtSec));
+  let secondBestScore = -Infinity;
+  for (let lag = 0; lag <= maxLagFrames; lag++) {
+    if (Math.abs(lag - bestLag) <= excludeFrames) continue;
+    if (scores[lag] > secondBestScore) secondBestScore = scores[lag];
+  }
+  const peakMargin = bestScore - (Number.isFinite(secondBestScore) ? secondBestScore : 0);
+
+  // Already-in-sync protection: measure best correlation within ±1.2s of current offset
+  const zeroLag = Math.round(maxShiftSec / dtSec);
+  const nearFrames = Math.max(2, Math.ceil(1.2 / dtSec));
+  let nearZeroBestScore = -Infinity;
+  let nearZeroBestLag = zeroLag;
+  for (let lag = Math.max(0, zeroLag - nearFrames); lag <= Math.min(maxLagFrames, zeroLag + nearFrames); lag++) {
+    if (scores[lag] > nearZeroBestScore) {
+      nearZeroBestScore = scores[lag];
+      nearZeroBestLag = lag;
+    }
+  }
+
+  let chosenLag = bestLag;
+  let chosenScore = bestScore;
+  const rawDelta = bestLag * dtSec - maxShiftSec;
+
+  // Never let a marginal distant peak yank an already-synced subtitle away!
+  if (Math.abs(rawDelta) > 2.0 && nearZeroBestScore >= 0.25) {
+    const overwhelminglyBetter =
+      bestScore >= nearZeroBestScore + 0.15 &&
+      zScore >= minZScore + 0.4 &&
+      peakMargin >= minPeakMargin + 0.03;
+    if (!overwhelminglyBetter) {
+      if (nearZeroBestScore >= 0.30) {
+        chosenLag = nearZeroBestLag;
+        chosenScore = nearZeroBestScore;
+      } else {
+        return {
+          ok: false,
+          reason:
+            '目前字幕與人聲已接近同步（或背景音干擾較大），為避免誤跳已保留原時間軸；如需精準對軸請在側欄設定免費 Groq API Key！'
+        };
+      }
+    }
+  } else if (bestLag < 0 || bestScore < minScore || zScore < minZScore || peakMargin < minPeakMargin) {
     return {
       ok: false,
       reason:
-        '本機波形對齊特徵不足（電影背景音或音樂干擾較大）。建議在側欄設定免費 Groq API Key 啟用高精度 AI 詞級自動對軸，或用側欄「對齊」一鍵校準！'
+        '本機波形對齊特徵不足（多個位置相似度過近或背景音干擾較大）。為避免誤調已保留原時間軸；建議至側欄設定免費 Groq API Key 啟用高精度 AI 詞級自動對軸，或用側欄「對齊」一鍵校準！'
     };
   }
 
   const sorted = Array.from(scores).sort((a, b) => a - b);
   const median = sorted[Math.floor(sorted.length / 2)] || 0;
-  const prominence = Math.max(0, bestScore - median);
-  const confidence = Math.min(0.95, roundTo(bestScore * 0.65 + prominence * 0.55, 2));
+  const prominence = Math.max(0, chosenScore - median);
+  const confidence = Math.min(0.95, roundTo(chosenScore * 0.65 + prominence * 0.55, 2));
 
-  const deltaFromCurrent = bestLag * dtSec - maxShiftSec;
+  const deltaFromCurrent = chosenLag * dtSec - maxShiftSec;
   const newOffsetSec = roundTo(currentOffsetSec + deltaFromCurrent, 2);
 
   return {
     ok: true,
     offsetSec: newOffsetSec,
     syncRate: currentSyncRate,
+    alreadySynced: Math.abs(deltaFromCurrent) <= 0.4,
     confidence,
-    score: roundTo(bestScore, 3),
+    score: roundTo(chosenScore, 3),
     zScore: roundTo(zScore, 2),
+    peakMargin: roundTo(peakMargin, 3),
     method: options.methodTag || 'vad'
   };
 }

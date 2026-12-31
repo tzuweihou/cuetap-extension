@@ -156,18 +156,42 @@
 
   // --- Utilities ---
 
+  let runtimeContextInvalidated = false;
+  const CONTEXT_INVALIDATED_MSG = 'CueTap 剛已更新或重新載入，請按 F5 重新整理此影片頁面即可恢復翻譯與查詞';
+
+  function isContextInvalidatedError(msg) {
+    return /Extension context invalidated|context invalidated/i.test(String(msg || ''));
+  }
+
   function sendRuntimeMessage(msg) {
     return new Promise((resolve) => {
+      if (runtimeContextInvalidated || !chrome?.runtime?.id) {
+        runtimeContextInvalidated = true;
+        resolve({ ok: false, contextInvalidated: true, error: CONTEXT_INVALIDATED_MSG });
+        return;
+      }
       try {
         chrome.runtime.sendMessage(msg, (resp) => {
           if (chrome.runtime.lastError) {
-            resolve({ ok: false, error: chrome.runtime.lastError.message });
+            const errMsg = chrome.runtime.lastError.message || '';
+            if (isContextInvalidatedError(errMsg) || !chrome?.runtime?.id) {
+              runtimeContextInvalidated = true;
+              resolve({ ok: false, contextInvalidated: true, error: CONTEXT_INVALIDATED_MSG });
+              return;
+            }
+            resolve({ ok: false, error: errMsg });
             return;
           }
           resolve(resp || { ok: false });
         });
       } catch (err) {
-        resolve({ ok: false, error: err?.message || 'Runtime disconnected' });
+        const errMsg = err?.message || 'Runtime disconnected';
+        if (isContextInvalidatedError(errMsg) || !chrome?.runtime?.id) {
+          runtimeContextInvalidated = true;
+          resolve({ ok: false, contextInvalidated: true, error: CONTEXT_INVALIDATED_MSG });
+          return;
+        }
+        resolve({ ok: false, error: errMsg });
       }
     });
   }
@@ -462,6 +486,14 @@
   }
 
   function applyTranslationResults(batch, resp) {
+    if (resp?.contextInvalidated || runtimeContextInvalidated) {
+      runtimeContextInvalidated = true;
+      translationQueue.clear();
+      clearTimeout(seekPretranslateTimer);
+      clearTimeout(urgentRetryTimer);
+      renderCurrentSubtitle(true);
+      return;
+    }
     const now = Date.now();
     if (resp?.ok && resp.translations) {
       for (const orig of batch) {
@@ -3549,7 +3581,12 @@
     }
 
     if (settings.showTranslation) {
-      if (!needsTranslation(origText)) {
+      if (runtimeContextInvalidated) {
+        const hint = 'CueTap 已更新，請按 F5 重新整理頁面以恢復翻譯';
+        if (ui.transLine.textContent !== hint) {
+          ui.transLine.textContent = hint;
+        }
+      } else if (!needsTranslation(origText)) {
         if (ui.transLine.textContent !== '') {
           ui.transLine.textContent = '';
         }
