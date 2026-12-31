@@ -1,6 +1,6 @@
 # Chrome Web Store & Edge Add-ons 上架資料 — CueTap
 
-> Last Updated: 2026-12-28
+> Last Updated: 2026-12-31
 
 本文件整理了 **Chrome Web Store** 與 **Microsoft Edge Add-ons** 開發者後台所需填寫的完整欄位，可直接複製貼上送審。
 
@@ -9,40 +9,60 @@
 ## Store Listing（商店刊登資訊）
 
 **Extension Name** [REQUIRED]
-<!-- 須與 manifest.json 的 name 完全一致（上限 75 字元） -->
-`CueTap — 雙語字幕與 AI 語境學習`
-
-*(若同時設定英文語系商店頁面，可使用：`CueTap — Bilingual Subtitles & AI Word Lookup`)*
+<!-- 須與 manifest.json / _locales 中的 extName 完全一致（上限 75 字元） -->
+- **繁體中文（預設）**：`CueTap — 雙語字幕與 AI 語境學習`
+- **English**：`CueTap — Bilingual Subtitles & AI Language Learning`
 
 **Short Description** [REQUIRED]
-<!-- 上限 132 字元，須清楚說明實際功能 -->
-- **繁體中文（66 字元）**：
-  `在 YouTube 與各式有字幕影音網站顯示霧面雙語字幕，點擊單字自動暫停查語境翻譯、AI 文法解析、間隔重複記憶卡與全視窗模式。`
-- **English (125 chars)**:
-  `Display frosted bilingual subtitles on YouTube and video sites. Tap words to pause, get AI context & grammar, and save cards.`
+<!-- 上限 132 字元，須與 _locales/*/messages.json 一致 -->
+- **繁體中文（67 字元）**：
+  `在 YouTube 與各式影音網站顯示霧面雙語字幕，支援三段遮罩練習、點字查詞、懸停釋義、日文假名標註、截圖記憶卡與 AI 文法解析。`
+- **English (124 chars)**:
+  `Frosted bilingual subtitles for YouTube & web video with 3-stage mask practice, hover gloss, Japanese furigana & AI grammar.`
 
 **Detailed Description** [REQUIRED]
 <!-- 供商店詳細說明欄直接貼上（以純文字段落呈現，不含 Markdown 語法與底層實作術語） -->
 
-CueTap 讓你把日常觀看的影片變成沉浸式外語課堂。無論在 YouTube 或其他內含字幕的網頁影音播放器，都能即時顯示清爽的霧面玻璃雙語字幕，點一下不懂的單字立刻暫停並看懂它在當下場景的意思。
+CueTap 讓你把日常觀看的影片變成沉浸式外語課堂。無論在 YouTube 或其他內含字幕的網頁影音播放器，都能即時顯示清爽的霧面玻璃雙語字幕，滑鼠移過即可快查釋義，點一下不懂的單字立刻暫停並看懂它在當下場景的意思。
 
 核心功能：
-雙語字幕即時顯示 — 自動偵測影片字幕軌並並列顯示原文與譯文，支援切換字幕軌、手動匯入本機 SRT/VTT 字幕檔與 ±0.5 秒時間軸同步微調，同時自動隱藏網站原本字幕避免重疊。
-點擊單字自動暫停查詞 — 點選字幕中的任意單字（或拖曳反白片語），影片立即暫停並彈出詞義、音標、語音朗讀與詞典解釋；關閉卡片後自動續播。
-AI 語境翻譯與整句文法解析 — 開箱即享免費雙語翻譯與基礎英文詞典；支援自帶 Gemini API Key、OpenAI 相容 API 或瀏覽器內建 AI，解鎖場景語境解釋、逐詞拆解與 CEFR/JLPT/TOPIK 文法等級說明。內建「省額度混合模式」，字幕走免費翻譯、查詞與文法才呼叫 AI。
-四種觀看模式與鍵盤快捷鍵 — 支援一般、每句自動暫停（跟讀）、單句循環、聽力盲聽四種模式，並提供 A（上一句）、S（慢速重播）、D（下一句）、R（重播本句）、E（切換翻譯）快捷鍵。
-全視窗觀影模式 — 一鍵將影片放大至鋪滿整個瀏覽器視窗（非系統全螢幕），方便同時保留瀏覽器分頁與右側學習側欄。
-學習中心側欄與間隔重複記憶卡 — 右側欄提供可點擊跳轉的雙語逐字稿、雙語 SRT/VTT 匯出、生字清單、Anki CSV 匯出，以及四段間隔重複記憶卡複習。
-外觀高度自訂 — 內建經典霧玻、影院、暖夜與完全自訂配色／透明度／模糊度，支援上下拖曳字幕位置與一鍵還原預設設定。
+• 跨站雙語字幕即時顯示 — 自動偵測影片字幕軌並並列顯示原文與譯文，支援切換字幕軌、手動匯入本機 SRT／VTT 字幕檔、主副字幕上下對調與自動隱藏網站原本字幕。
+• 三合一字幕時間軸自動對軸 — 遇到字幕與配音對不上的影片時，可點擊「自動對軸」聆聽 10 秒對話自動校準（支援免費 Groq／Gemini／OpenAI 語音比對與離線本機波形對齊），亦可於側欄逐字稿點擊「對齊」微調並記住每部影片的偏移設定。
+• 懸停快查與點擊單字自動暫停 — 滑鼠停留單字即可浮現極簡釋義；點選單字或反白片語立即暫停影片並顯示音標、發音、語境詞義，還可附帶當前影片畫面截圖存成記憶卡，關閉卡片後自動續播。
+• AI 語境查詞與整句文法解析 — 開箱即享免費雙語翻譯與基礎英文詞典；可自由選填個人 Google Gemini、GroqCloud（免費免綁卡）或 OpenAI 相容 API 金鑰，解鎖場景語境解釋、逐詞拆解與 CEFR／JLPT／TOPIK 文法說明。內建「省額度混合模式」，字幕走免費翻譯、查詞與文法才呼叫 AI。
+• 三段遮罩練習與影片快捷鍵 — 支援一般、每句自動暫停、單句循環、只遮譯文、只遮原文、雙語全遮共 6 種模式，搭配日文漢字假名標註、滑鼠移上字幕自動暫停，以及 A（上一句）、S（慢速重播）、D（下一句）、R（重播本句）、E（切換翻譯）快捷鍵。
+• 全視窗觀影與智慧網站過濾 — 一鍵將影片放大至鋪滿瀏覽器視窗並保留右側學習側欄；內建預設過濾 Facebook、Instagram、TikTok、X、Threads、Reddit 等社群短影音網站，隨時可於彈窗一鍵停用或啟用任何網站。
+• 學習中心側欄與間隔重複記憶卡 — 提供自動跟隨劇情的雙語逐字稿、雙語 SRT／VTT 匯出、生字熟練度分色標示、Anki CSV 匯出、四段間隔重複複習與 JSON 備份還原。
+• 外觀高度自訂與 5 國介面語系 — 內建經典、影院、暖夜與完全自訂配色／透明度／模糊度，支援繁中、英文、日文、韓文、簡中介面。
 
 使用方式：
 1. 安裝後釘選 CueTap 圖示至瀏覽器工具列。
 2. 開啟 YouTube 或任意有字幕的影音網站播放影片（部分網站需先於播放器中開啟原文字幕）。
-3. 影片下方將自動顯示雙語字幕；點選任意單字即可暫停查詞並存入單字卡。
-4. 點選工具列圖示可切換外觀與觀看模式，或開啟右側「學習中心」複習單字卡與設定自帶 AI 金鑰。
+3. 影片下方將自動顯示雙語字幕；懸停或點選任意單字即可查詞並存入單字卡。
+4. 點選工具列圖示可調整外觀、單站停用／啟用或自動對軸，或開啟右側「學習中心」複習記憶卡與設定選用 AI 金鑰。
 
 隱私與資料說明：
-您的生字卡、偏好設定與選填的個人 AI API 金鑰僅儲存於您的本機瀏覽器中，不會上傳至開發者伺服器，亦不含任何廣告或追蹤分析。
+您的單字卡、外觀設定、網站過濾名單與選填的個人 AI API 金鑰僅儲存於您的本機瀏覽器中，不會上傳至開發者伺服器，亦不含任何廣告或追蹤分析。僅在您主動點擊「自動對軸」時短暫擷取 10–14 秒分頁播放音訊，絕不於背景錄音或保存音檔。
+
+---
+
+### Detailed Description (English — for English Store Listing)
+
+CueTap turns any subtitled web video into an interactive language-learning workspace. Watch YouTube or HTML5 web videos with clean frosted-glass bilingual subtitles, hover over words for instant glosses, or click any word to pause and understand its exact contextual meaning.
+
+KEY FEATURES
+• Instant Bilingual Subtitles — Automatically detects subtitles on YouTube and general web video players, supports switching tracks, importing local SRT/VTT files, swapping primary/secondary line order, and hiding overlapping native captions.
+• 3-in-1 Automatic Subtitle Sync — Fix out-of-sync subtitles with one click using user-initiated 10-second audio alignment (supports optional Groq, Gemini, or OpenAI speech alignment plus offline rhythm matching), or align directly from the live transcript with automatic per-video memory.
+• Hover Quick-Gloss & Click-to-Pause Lookup — Hover over a word for a fast single-line meaning, or click any word/phrase to pause playback and view pronunciation, contextual definitions, and one-click flashcard saving with an optional video scene thumbnail.
+• AI Context & Sentence Grammar Breakdown — Works out of the box with free translation and English dictionary lookup. Optionally connect your own Google Gemini, GroqCloud, or OpenAI-compatible API key for contextual word meanings and grammar explanations, with a quota-saving Hybrid Mode.
+• 3-Stage Mask Practice & Shortcuts — Switch between Normal, Auto-Pause per line, Single-Line Repeat, Blur Translation, Blur Original, and Blind Listening modes, plus Japanese furigana readings and keyboard shortcuts (A/S/D/R/E).
+• Smart Site Filtering & Full-Window Mode — Automatically skips social short-video feeds (Facebook, Instagram, TikTok, X, Threads, Reddit) by default, with a one-click per-site enable/disable toggle in the popup and full-window viewing alongside the side panel.
+• Learning Hub Side Panel — Live auto-scrolling bilingual transcript, bilingual SRT/VTT export, spaced-repetition flashcard review, Anki CSV export, and JSON backup/restore (API keys excluded).
+
+PRIVACY
+CueTap is local-first with no ads, no analytics, and no developer servers. Preferences, flashcards, and optional personal API keys stay locally in your browser.
+
+---
 
 **Category** [REQUIRED]
 - Chrome Web Store: `Productivity`（生產力工具）或 `Education`（教育／學習）
@@ -63,7 +83,7 @@ AI 語境翻譯與整句文法解析 — 開箱即享免費雙語翻譯與基礎
 | Store Icon (Chrome) [REQUIRED] | 128×128 PNG | ✅ Ready | `icons/icon-128.png` |
 | Store Icon (Edge) [REQUIRED] | 300×300 PNG | ✅ Ready | `store-assets/edge-store-icon-300.png` |
 | Master Vector Source | Scalable SVG | ✅ Ready | `store-assets/icon.svg` |
-| Screenshot 1 [REQUIRED] | 1280×800 PNG | ⬜ 待截圖 | 影片播放中顯示霧面雙語字幕＋懸浮控制列 |
+| Screenshot 1 [REQUIRED] | 1280×800 PNG | ⬜ 待截圖 | 影片播放中顯示霧面雙語字幕＋頂部懸浮控制列 |
 | Screenshot 2 [RECOMMENDED] | 1280×800 PNG | ⬜ 待截圖 | 點擊單字暫停並顯示 AI 語境查詞與詞典卡片 |
 | Screenshot 3 [RECOMMENDED] | 1280×800 PNG | ⬜ 待截圖 | 句子文法解析（逐詞拆解＋語法結構等級） |
 | Screenshot 4 [RECOMMENDED] | 1280×800 PNG | ⬜ 待截圖 | 右側學習中心（即時雙語逐字稿＋記憶卡複習） |
@@ -75,11 +95,11 @@ AI 語境翻譯與整句文法解析 — 開箱即享免費雙語翻譯與基礎
 
 | Permission | Type | Justification (English — for CWS/Edge Reviewers) |
 |------------|------|--------------------------------------------------|
-| `storage` | permissions | Stores user subtitle preferences (language, theme, font size, watch mode), saved vocabulary flashcards with spaced-repetition progress, temporary translation cache, and optional user-supplied AI API keys locally in the browser. |
-| `tabs` | permissions | Reads the active tab's title and URL when a user saves a vocabulary flashcard (so flashcards link back to the source video) and identifies the active tab to sync the live bilingual transcript and seek controls in the side panel. |
-| `sidePanel` | permissions | Provides the CueTap Learning Hub side panel where users view synchronized bilingual transcripts, review spaced-repetition flashcards, export Anki CSV decks, and configure optional AI providers. |
+| `storage` | permissions | Stores user subtitle preferences (language, theme, font size, watch mode, website filter list), per-video timing offsets, saved vocabulary flashcards with spaced-repetition progress, temporary translation cache, and optional user-supplied AI API keys locally in the browser. |
+| `tabs` | permissions | Reads the active tab's title and URL to associate saved vocabulary flashcards with their source video, apply the user's per-site filter list (including embedded cross-origin player frames), and synchronize live bilingual transcripts and seek controls with the side panel. |
+| `sidePanel` | permissions | Provides the CueTap Learning Hub side panel where users view synchronized bilingual transcripts, align subtitle timing, review spaced-repetition flashcards, export Anki CSV decks, manage filtered websites, and configure optional AI providers. |
 | `contextMenus` | permissions | Adds right-click menu actions allowing users to look up highlighted text on any webpage and open the CueTap Learning Hub side panel directly. |
-| `tabCapture` | permissions | Only invoked when the user explicitly clicks "Auto-Sync Subtitles" to briefly capture 9–12 seconds of active tab audio (while keeping playback audible) so CueTap can automatically align out-of-sync subtitles to spoken dialogue. Never records in the background. |
+| `tabCapture` | permissions | Only invoked when the user explicitly clicks "Auto-Sync" to briefly capture 10–14 seconds of active tab audio (while keeping playback audible) so CueTap can automatically align out-of-sync subtitles to spoken dialogue. Never records in the background and never stores audio files. |
 | `offscreen` | permissions | Hosts a temporary Manifest V3 offscreen document during user-initiated Auto-Sync to extract a 300–3400Hz speech-activity envelope and compress the short clip for optional user-configured AI speech alignment, then closes immediately afterward. |
 | `http://*/*`, `https://*/*` | host_permissions | Required so CueTap can detect HTML5 video players and subtitle tracks across YouTube and general subtitle-enabled video websites (including embedded cross-origin video player frames), fetch subtitle files referenced by video players, and send subtitle/word lookup requests to translation, dictionary, or user-configured AI endpoints. |
 
@@ -89,19 +109,19 @@ AI 語境翻譯與整句文法解析 — 開箱即享免費雙語翻譯與基礎
 
 ### Data Collection
 
-**Does the extension collect user data?** Yes（僅於觸發翻譯／查詞時傳送字幕文字或選取單字至翻譯／詞典／使用者自選 AI 服務；不收集個人身分或追蹤資料）
+**Does the extension collect user data?** Yes（僅於觸發翻譯／查詞或使用者主動按自動對軸時傳送字幕文字、選取單字或短音訊至對應服務；不收集個人身分或追蹤資料）
 
 | Data Type | Collected? | Transmitted Off-Device? | Purpose | Shared with Third Parties? |
 |-----------|-----------|------------------------|---------|---------------------------|
 | Personally identifiable info | No | No | — | No |
 | Health info | No | No | — | No |
 | Financial info | No | No | — | No |
-| Authentication info | No | Only user's own optional AI API key sent directly to the AI provider they chose | Authenticate user-configured Gemini/OpenAI requests | Sent only to user's chosen AI provider |
+| Authentication info | No | Only user's own optional AI API key sent directly to the AI provider they chose | Authenticate user-configured Gemini/Groq/OpenAI requests | Sent only to user's chosen AI provider |
 | Personal communications | No | No | — | No |
 | Location | No | No | — | No |
 | Web history | No | No | — | No |
 | User activity | No | No | — | No |
-| Website content | Yes (video subtitles / user-selected text only) | Yes (to translation/dictionary/user-configured AI API) | Translate subtitles and explain clicked words or grammar | Sent only to translation/dictionary/AI APIs to fulfill user request; never stored by developer |
+| Website content | Yes (video subtitles / user-selected text / user-initiated 10s sync audio only) | Yes (to translation/dictionary/user-configured AI API) | Translate subtitles, explain clicked words or grammar, and sync subtitle timing | Sent only to translation/dictionary/AI APIs to fulfill user request; never stored by developer |
 
 ### Data Use Certification
 - [x] Data is NOT sold to third parties
@@ -122,7 +142,7 @@ AI 語境翻譯與整句文法解析 — 開箱即享免費雙語翻譯與基礎
 - **Visibility**: Public
 - **Regions**: All regions
 - **Publisher Name**: `tzuweihou`（可於商店後台修改顯示名稱）
-- **Contact Email**: *(填入你會收信的聯絡信箱)*
+- **Contact Email**: *(於商店開發者後台填入你會收信的聯絡信箱)*
 - **Support URL**: `https://github.com/tzuweihou/cuetap-extension/issues`
 
 ---
@@ -131,6 +151,7 @@ AI 語境翻譯與整句文法解析 — 開箱即享免費雙語翻譯與基礎
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
+| 1.6.5 | 2026-12-31 | 上架前最終審查與收尾優化：於 `manifest.json` 宣告 `minimum_chrome_version: "116"` 與 `homepage_url`；移除 `PRIVACY_POLICY.md` 未填寫的範本信箱佔位符並補齊網站過濾與對軸記憶揭露；同步更新 `CHROMEWEBSTORE.md` 中英文刊登文案與權限審查說明；補齊受限系統分頁（`chrome://`、`edge://`）與過濾網站按自動對軸／開啟側欄的防呆保護；自動清除右鍵查詞備援徽章；空白贊助連結自動隱藏按鈕 | Ready for Store |
 | 1.6.4 | 2026-12-31 | 預設過濾社群短影音與非學習網站（Facebook / FB Watch / Instagram / Threads / TikTok / X / Twitter / Reddit / Pinterest / LinkedIn / LINE / Dcard / PTT / Shopee），不再於滑 FB Reels 等社群動態時突兀跳出字幕；Popup 新增「目前網站一鍵停用／啟用」開關、側欄設定新增「網站過濾名單」管理介面（即時生效免重整），並同步收緊 DOM 字幕偵測範圍以排除影片框外標題與圖片說明 | Draft |
 | 1.6.3 | 2026-12-30 | 修復兩項實測關鍵體驗問題：1. 偵測並友善處理 `Extension context invalidated`（更新或重載擴充後未按 F5 的舊分頁不再白跑「翻譯中…」或顯示英文錯誤，直接於字幕列與查詞卡提示「請按 F5 重新整理頁面」）；2. 根治「原本已同步的字幕按自動對軸反而大偏移（如 -58.6s）」：本機波形對齊新增「最少 2 段人聲檢查 (`countDistinctSpeechBursts`)」、「次高峰唯一性差距門檻 (`peakMargin`)」、「已同步零點保護（禁止邊緣噪點把正確字幕拉偏）」並將盲搜縮至 ±30s；AI 語音比對新增重複台詞就近優先權重；AI 失敗時直接回報真實 API 錯誤訊息，不再靜默退回本機波形亂跳 | Draft |
 | 1.6.2 | 2026-12-30 | 根治「拖曳進度條後卡在翻譯中…」並強化自動對軸與診斷回饋：1. 新增單句即時翻譯快車道（`translateUrgentLine`）＋自動重試計時器，拉進度立即優先翻譯當前畫面台詞並清空過期預翻佇列＋320ms 防抖＋單飛併發鎖；2. 批次免費翻譯改以 `clients5.google.com` 原生多 `q=` 陣列為主力（零分隔符污染、不受 `gtx` 429 影響）、將分隔符換成純符號 `\n‖‖‖\n` 並於 429 自動冷卻 5 分鐘；3. 修正 `c1+c2` 跨靜音合併句時間錨定誤差、於本地視窗弱相關時自動啟動全片回退搜尋、Whisper HTTP 400 自動降級重試，並在 Popup／側欄直接顯示實際對軸引擎（Groq／Gemini／OpenAI／本機）與聽到的片段 | Draft |

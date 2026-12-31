@@ -1300,8 +1300,20 @@ function applySupportLinks() {
   const bmac = document.getElementById('link-bmac');
   const portaly = document.getElementById('link-portaly');
   const gh = document.getElementById('link-github');
-  if (bmac && SUPPORT_LINKS.buyMeACoffee) bmac.href = SUPPORT_LINKS.buyMeACoffee;
-  if (portaly && SUPPORT_LINKS.portaly) portaly.href = SUPPORT_LINKS.portaly;
+  if (bmac) {
+    if (SUPPORT_LINKS.buyMeACoffee) {
+      bmac.href = SUPPORT_LINKS.buyMeACoffee;
+    } else {
+      bmac.classList.add('hidden');
+    }
+  }
+  if (portaly) {
+    if (SUPPORT_LINKS.portaly) {
+      portaly.href = SUPPORT_LINKS.portaly;
+    } else {
+      portaly.classList.add('hidden');
+    }
+  }
   if (gh && SUPPORT_LINKS.github) gh.href = SUPPORT_LINKS.github;
 }
 

@@ -1330,6 +1330,15 @@ async function handleRunAutoSync(message, sender) {
 
   try {
     const settings = await getSettings();
+    const tabMeta = await chrome.tabs.get(tabId).catch(() => null);
+    const tabUrl = tabMeta?.url || sender?.tab?.url || '';
+    if (tabUrl && !/^https?:\/\//i.test(tabUrl)) {
+      return { ok: false, error: '無法在瀏覽器系統頁面執行自動對軸，請切換至影片分頁後再試' };
+    }
+    const tabHost = normalizeSiteDomain(tabUrl);
+    if (tabHost && isSiteDisabled(tabHost, settings.disabledSites)) {
+      return { ok: false, error: `${tabHost} 目前在過濾名單中，請先於 CueTap 彈窗點「在此網站啟用」` };
+    }
     const beforeCtx = await sendToVideoFrame(tabId, { type: 'GET_SYNC_CONTEXT' });
     if (!beforeCtx?.hasVideo) {
       return {
@@ -1588,7 +1597,7 @@ async function broadcastToAllTabs(message) {
   try {
     const tabs = await chrome.tabs.query({});
     for (const tab of tabs) {
-      if (tab.id != null) {
+      if (tab.id != null && (!tab.url || /^https?:\/\//i.test(tab.url))) {
         chrome.tabs.sendMessage(tab.id, message).catch(() => {});
       }
     }
@@ -1652,9 +1661,12 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
         payload: { word, lookup }
       });
     } catch {
-      // Fallback badge flash confirmation
-      await chrome.action.setBadgeText({ text: 'OK', tabId: tab.id });
-      await chrome.action.setBadgeBackgroundColor({ color: '#10b981', tabId: tab.id });
+      // Fallback badge flash confirmation (auto-cleared after 3s)
+      await chrome.action.setBadgeText({ text: 'OK', tabId: tab.id }).catch(() => {});
+      await chrome.action.setBadgeBackgroundColor({ color: '#10b981', tabId: tab.id }).catch(() => {});
+      setTimeout(() => {
+        chrome.action.setBadgeText({ text: '', tabId: tab.id }).catch(() => {});
+      }, 3000);
     }
   }
 });

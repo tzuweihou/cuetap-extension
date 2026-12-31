@@ -792,7 +792,24 @@ assert.ok(
   'Popup must expose 1-click site toggle and Side Panel must render site filter chips'
 );
 
-console.log('✅ All 25 CueTap v1.6.4 verification suites passed!');
+// 26. v1.6.5 Pre-launch Store Compliance Audit (manifest fields, privacy policy, restricted-page guards)
+assert.equal(manifest.minimum_chrome_version, '116', 'Manifest must declare minimum_chrome_version 116');
+assert.ok(
+  typeof manifest.homepage_url === 'string' && manifest.homepage_url.startsWith('https://'),
+  'Manifest must declare a valid https homepage_url'
+);
+const privacyDoc = fs.readFileSync(path.join(ROOT, 'PRIVACY_POLICY.md'), 'utf8');
+assert.ok(
+  !privacyDoc.includes('[your-email@example.com]') && !privacyDoc.includes('[請填入您的聯絡信箱]'),
+  'PRIVACY_POLICY.md must not contain unfinished email placeholders'
+);
+assert.ok(
+  swCode.includes("!/^https?:\\/\\//i.test(tabUrl)") &&
+    swCode.includes('目前在過濾名單中'),
+  'Service worker must reject Auto-Sync gracefully on restricted browser pages and filtered sites'
+);
+
+console.log('✅ All 26 CueTap v1.6.5 store-release verification suites passed!');
 
 
 

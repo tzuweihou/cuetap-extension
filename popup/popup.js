@@ -152,13 +152,17 @@ function syncUI() {
 }
 
 async function openSidePanel(targetTab = '') {
-  if (targetTab) {
-    await chrome.runtime.sendMessage({ type: 'SET_SIDEPANEL_TAB', tab: targetTab });
-  }
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (tab?.windowId != null) {
-    await chrome.sidePanel.open({ windowId: tab.windowId });
-    window.close();
+  try {
+    if (targetTab) {
+      await chrome.runtime.sendMessage({ type: 'SET_SIDEPANEL_TAB', tab: targetTab });
+    }
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (tab?.windowId != null) {
+      await chrome.sidePanel.open({ windowId: tab.windowId });
+      window.close();
+    }
+  } catch {
+    // Ignore if browser restricts sidePanel on current special page
   }
 }
 
