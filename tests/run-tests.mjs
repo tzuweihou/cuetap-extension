@@ -1130,7 +1130,49 @@ assert.ok(
   'service-worker.js must enable Groq dual-model 429 failover and lean 900/1150 token cap'
 );
 
-console.log('✅ All 37 CueTap v1.8.3 store-release verification suites passed!');
+// 38. v1.8.4 Balanced JSON extraction, loose repair & Whisper-first multi-STT auto-sync chain
+const balMatch = swCode31.match(/function findBalancedJsonSlice[\s\S]*?\n\}/);
+const repMatch = swCode31.match(/function repairLooseJson[\s\S]*?\n\}/);
+const extMatch = swCode31.match(/function extractJsonObject[\s\S]*?\n\}/);
+const sttChainMatch = swCode31.match(/function resolveSttProviderChain[\s\S]*?\n\}/);
+assert.ok(balMatch && repMatch && extMatch && sttChainMatch, 'JSON repair and STT chain helpers must exist in service-worker.js');
+const jsonAndStt = new Function(`
+  ${balMatch[0]}
+  ${repMatch[0]}
+  ${extMatch[0]}
+  ${sttChainMatch[0]}
+  return { extractJsonObject, resolveSttProviderChain };
+`)();
+
+// 38a. Concatenated JSON objects (exact cause of Gemini "Unexpected non-whitespace character after JSON at position 90")
+const concatOut = jsonAndStt.extractJsonObject('{"segments":[{"start":1.2,"end":3.4,"text":"Hello world."}]}\n{"note":"extra trailing block"}');
+assert.equal(concatOut.segments[0].text, 'Hello world.', 'Must parse first balanced JSON object without crashing on trailing JSON');
+
+// 38b. Top-level array returned by Gemini Audio
+const arrOut = jsonAndStt.extractJsonObject('```json\n[{"start":0.8,"end":2.5,"text":"We better alert someone."}]\n```');
+assert.ok(Array.isArray(arrOut) && arrOut[0].text === 'We better alert someone.', 'Must parse top-level JSON array cleanly');
+
+// 38c. Trailing comma & raw newline inside string literal
+const messyJson = '{\n  "translation": "我不是，\n你知道。",\n  "tone": "口語",\n}';
+const repaired = jsonAndStt.extractJsonObject(messyJson);
+assert.equal(repaired.tone, '口語', 'Must repair trailing comma and unescaped newline inside string');
+
+// 38d. Whisper-first STT chain (Groq Whisper preferred even when chat aiProvider is Gemini!)
+const sttChain = jsonAndStt.resolveSttProviderChain({
+  aiProvider: 'gemini',
+  geminiApiKey: 'AIzaTest',
+  groqApiKey: 'gsk_Test',
+  openaiApiKey: 'sk-Test'
+});
+assert.deepEqual(sttChain, ['groq', 'openai', 'gemini'], 'Groq Whisper must be prioritized first for auto-sync accuracy');
+assert.ok(
+  swCode31.includes('Math.max(Number(maxTokens) || 950, 2048)') &&
+    swCode31.includes('audioSchema') &&
+    swCode31.includes('for (const candidateProvider of sttChain)'),
+  'service-worker.js must give Gemini 2048 output tokens, enforce Gemini Audio schema, and iterate sttChain failover'
+);
+
+console.log('✅ All 38 CueTap v1.8.4 store-release verification suites passed!');
 
 
 

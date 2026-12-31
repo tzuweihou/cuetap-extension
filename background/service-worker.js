@@ -385,16 +385,104 @@ async function googleTranslateBatch(texts, targetLang = 'zh-TW', sourceLang = 'a
   return results;
 }
 
+function findBalancedJsonSlice(str) {
+  const objIdx = str.indexOf('{');
+  const arrIdx = str.indexOf('[');
+  let start = -1;
+  if (objIdx >= 0 && arrIdx >= 0) start = Math.min(objIdx, arrIdx);
+  else start = Math.max(objIdx, arrIdx);
+  if (start < 0) return '';
+
+  const openCh = str[start];
+  const closeCh = openCh === '{' ? '}' : ']';
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+
+  for (let i = start; i < str.length; i++) {
+    const ch = str[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === openCh) {
+      depth++;
+    } else if (ch === closeCh) {
+      depth--;
+      if (depth === 0) {
+        return str.slice(start, i + 1);
+      }
+    }
+  }
+  const lastClose = str.lastIndexOf(closeCh);
+  return lastClose > start ? str.slice(start, lastClose + 1) : '';
+}
+
+function repairLooseJson(jsonStr) {
+  // Escape raw newlines/tabs inside string literals and remove trailing commas before } or ]
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < jsonStr.length; i++) {
+    const ch = jsonStr[i];
+    if (inString) {
+      if (escaped) {
+        out += ch;
+        escaped = false;
+      } else if (ch === '\\') {
+        out += ch;
+        escaped = true;
+      } else if (ch === '"') {
+        out += ch;
+        inString = false;
+      } else if (ch === '\n') {
+        out += '\\n';
+      } else if (ch === '\r') {
+        // drop CR inside strings
+      } else if (ch === '\t') {
+        out += '\\t';
+      } else {
+        out += ch;
+      }
+    } else {
+      if (ch === '"') inString = true;
+      out += ch;
+    }
+  }
+  return out.replace(/,\s*([}\]])/g, '$1');
+}
+
 function extractJsonObject(rawText) {
   const str = String(rawText || '').trim();
   const fenced = str.match(/```(?:json)?\s*([\s\S]*?)```/i);
   const candidate = fenced ? fenced[1].trim() : str;
-  const start = candidate.indexOf('{');
-  const end = candidate.lastIndexOf('}');
-  if (start === -1 || end === -1 || end <= start) {
+
+  // 1. Direct parse
+  try {
+    return JSON.parse(candidate);
+  } catch {
+    // Fall through to balanced slice & repair
+  }
+
+  // 2. Balanced first top-level {...} or [...] slice (avoids crashing on concatenated JSON or trailing notes)
+  const balanced = findBalancedJsonSlice(candidate);
+  if (!balanced) {
     throw new Error('AI response did not contain valid JSON');
   }
-  return JSON.parse(candidate.slice(start, end + 1));
+  try {
+    return JSON.parse(balanced);
+  } catch {
+    // 3. Safe repair (trailing commas & raw newlines in strings)
+    return JSON.parse(repairLooseJson(balanced));
+  }
 }
 
 function hasAiConfigured(settings) {
@@ -514,7 +602,7 @@ async function callGeminiJson(prompt, settings, { geminiSchema = null, maxTokens
     const generationConfig = {
       responseMimeType: 'application/json',
       temperature: 0.2,
-      maxOutputTokens: maxTokens
+      maxOutputTokens: Math.max(Number(maxTokens) || 950, 2048)
     };
     if (withSchema && geminiSchema) {
       generationConfig.responseSchema = geminiSchema;
@@ -1129,7 +1217,7 @@ async function handleAnalyzeGrammar(payload) {
       const jpRule = isJapanese
         ? `\n- wordByWord: ordered Japanese tokens (skip punctuation): word, reading (hiragana if kanji else ""), pos (1–2 chars in ${targetLang}: 名/動/助/副/形/接), meaning (brief in ${targetLang}).`
         : '';
-      const prompt = `Warm native video language coach. Analyze this subtitle in ${targetLang} (NO dry "S+V+O" formulas).
+      const prompt = `Warm native video language coach. Analyze this subtitle in ${targetLang} (NO dry "S+V+O" formulas; use 「」 instead of ASCII double quotes inside ${targetLang} text).
 Sentence: "${sentence}"
 Fill ALL JSON fields concisely:
 - translation: natural translation in ${targetLang}
@@ -1143,7 +1231,20 @@ Fill ALL JSON fields concisely:
 
       const { jsonSchema, geminiSchema } = buildGrammarJsonSchemas(isJapanese);
       const tokenCap = isJapanese ? 1150 : 900;
-      const ai = await callAIJson(prompt, settings, { jsonSchema, geminiSchema, maxTokens: tokenCap });
+      let ai = null;
+      try {
+        ai = await callAIJson(prompt, settings, { jsonSchema, geminiSchema, maxTokens: tokenCap });
+      } catch (firstErr) {
+        const isJsonErr =
+          firstErr instanceof SyntaxError ||
+          /JSON|Unexpected|Expected/i.test(String(firstErr?.message || ''));
+        if (!isJsonErr) throw firstErr;
+        ai = await callAIJson(
+          `${prompt}\nCRITICAL: Output strictly valid JSON. Escape all quotes inside strings and avoid ASCII double quotes inside explanations.`,
+          settings,
+          { jsonSchema, geminiSchema, maxTokens: Math.max(tokenCap, 1200) }
+        );
+      }
       let normalized = normalizeGrammarPayload(ai, sentence, isJapanese);
 
       const isHollow = (res) =>
@@ -1592,15 +1693,18 @@ async function sendToVideoFrame(tabId, message) {
   }
 }
 
+function resolveSttProviderChain(settings) {
+  // Always prefer dedicated word-timestamp Whisper models over LLM audio when keys are available
+  const chain = [];
+  if (settings.groqApiKey) chain.push('groq');
+  if (settings.openaiApiKey) chain.push('openai');
+  if (settings.geminiApiKey) chain.push('gemini');
+  return chain;
+}
+
 function resolveSttProvider(settings) {
-  if (settings.aiProvider === 'groq' && settings.groqApiKey) return 'groq';
-  if (settings.aiProvider === 'gemini' && settings.geminiApiKey) return 'gemini';
-  if (settings.aiProvider === 'openai' && settings.openaiApiKey) return 'openai';
-  // Fall back to any configured AI key even if current chat/lookup mode is 'free'
-  if (settings.groqApiKey) return 'groq';
-  if (settings.geminiApiKey) return 'gemini';
-  if (settings.openaiApiKey) return 'openai';
-  return 'vad';
+  const chain = resolveSttProviderChain(settings);
+  return chain[0] || 'vad';
 }
 
 function normalizeIsoLang(langHint) {
@@ -1705,52 +1809,91 @@ async function transcribeWithOpenAiWhisper(audioBase64, mimeType, settings, lang
 async function transcribeWithGeminiAudio(audioBase64, mimeType, settings, langHint) {
   const model = settings.geminiModel || 'gemini-3.5-flash-lite';
   const cleanMime = (mimeType || 'audio/webm').split(';')[0];
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(settings.geminiApiKey)}`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(settings.geminiApiKey.trim())}`;
   const langNote = langHint && langHint !== 'auto' ? `Expected spoken language: ${langHint}.` : '';
   const prompt = `Transcribe every spoken utterance in this short audio clip with precise timestamps in seconds (to 0.1s) relative to clip start (0.0). IMPORTANT: exclude any leading silence before the first spoken word—start each segment at the exact moment speech begins. ${langNote}
-Return strict JSON only:
+Return ONE single JSON object only:
 {"segments": [{"start": 1.4, "end": 3.8, "text": "spoken line"}]}
 Keep the original spoken language. Exclude sound effects or music.`;
 
-  const resp = await fetchWithTimeout(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            { inline_data: { mime_type: cleanMime, data: audioBase64 } },
-            { text: prompt }
-          ]
+  const audioSchema = {
+    type: 'OBJECT',
+    properties: {
+      segments: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            start: { type: 'NUMBER' },
+            end: { type: 'NUMBER' },
+            text: { type: 'STRING' }
+          },
+          required: ['start', 'end', 'text']
         }
-      ],
-      generationConfig: {
-        temperature: 0.1,
-        responseMimeType: 'application/json'
       }
-    })
-  }, 25000);
+    },
+    required: ['segments']
+  };
+
+  const sendReq = async (withSchema) => {
+    const generationConfig = {
+      temperature: 0.1,
+      responseMimeType: 'application/json',
+      maxOutputTokens: 1400
+    };
+    if (withSchema) generationConfig.responseSchema = audioSchema;
+    return fetchWithTimeout(
+      url,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                { inline_data: { mime_type: cleanMime, data: audioBase64 } },
+                { text: prompt }
+              ]
+            }
+          ],
+          generationConfig
+        })
+      },
+      25000
+    );
+  };
+
+  let resp = await sendReq(true);
+  if (resp.status === 400) {
+    resp = await sendReq(false);
+  }
   if (!resp.ok) {
-    let detail = '';
-    try {
-      const errJson = await resp.json();
-      detail = errJson?.error?.message ? ` (${String(errJson.error.message).slice(0, 100)})` : '';
-    } catch {
-      // Ignore parse error
-    }
-    throw new Error(`Gemini Audio HTTP ${resp.status}${detail}`);
+    const errText = await resp.text();
+    throw new Error(formatFriendlyApiError('Gemini Audio', resp.status, errText, resp.headers?.get?.('retry-after') || ''));
   }
   const data = await resp.json();
-  const text = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+  const parts = data?.candidates?.[0]?.content?.parts || [];
+  const nonThoughtText = parts
+    .filter((p) => p && !p.thought && typeof p.text === 'string')
+    .map((p) => p.text)
+    .join('\n');
+  const text = nonThoughtText || parts.map((p) => (p && typeof p.text === 'string' ? p.text : '')).join('\n');
   const parsed = extractJsonObject(text);
-  const segments = Array.isArray(parsed?.segments)
-    ? parsed.segments.map((s) => ({
-        start: Number(s.start) || 0,
-        end: Number(s.end) || 0,
-        text: String(s.text || '').trim()
-      }))
-    : [];
+  const rawSegments = Array.isArray(parsed)
+    ? parsed
+    : Array.isArray(parsed?.segments)
+      ? parsed.segments
+      : parsed?.text
+        ? [parsed]
+        : [];
+  const segments = rawSegments
+    .map((s) => ({
+      start: Number(s?.start) || 0,
+      end: Number(s?.end) || 0,
+      text: String(s?.text || '').trim()
+    }))
+    .filter((s) => s.text);
   return { segments, words: [], language: '' };
 }
 
@@ -1807,8 +1950,9 @@ async function handleRunAutoSync(message, sender) {
       return { ok: false, error: '目前沒有可用的字幕時間軸可校正（請先載入或開啟字幕）' };
     }
 
-    const sttProvider = resolveSttProvider(settings);
-    const useAiStt = sttProvider !== 'vad';
+    const sttChain = resolveSttProviderChain(settings);
+    let sttProvider = sttChain[0] || 'vad';
+    const useAiStt = sttChain.length > 0;
     const durationMs = useAiStt ? 10500 : 14000;
 
     broadcastAutoSyncStatus(tabId, {
@@ -1905,51 +2049,58 @@ async function handleRunAutoSync(message, sender) {
     const langHint = settings.sourceLang && settings.sourceLang !== 'auto' ? settings.sourceLang : 'auto';
 
     if (useAiStt && capture.audioBase64) {
-      try {
-        if (sttProvider === 'groq') {
-          sttOut = await transcribeWithGroqWhisper(capture.audioBase64, capture.mimeType, settings, langHint);
-        } else if (sttProvider === 'gemini') {
-          sttOut = await transcribeWithGeminiAudio(capture.audioBase64, capture.mimeType, settings, langHint);
-        } else if (sttProvider === 'openai') {
-          sttOut = await transcribeWithOpenAiWhisper(capture.audioBase64, capture.mimeType, settings, langHint);
-        }
-        if (sttOut && (sttOut.segments.length || sttOut.words.length)) {
-          result = alignByTranscriptMatch(sttOut.segments, beforeCtx.cues, exactCaptureStartVideoTime, {
-            maxSearchSec: 240,
-            currentOffsetSec: beforeCtx.offsetSec,
-            currentSyncRate: beforeCtx.syncRate,
-            playbackRate,
-            words: sttOut.words
-          });
+      for (const candidateProvider of sttChain) {
+        try {
+          sttProvider = candidateProvider;
+          let candidateOut = null;
+          if (candidateProvider === 'groq') {
+            candidateOut = await transcribeWithGroqWhisper(capture.audioBase64, capture.mimeType, settings, langHint);
+          } else if (candidateProvider === 'gemini') {
+            candidateOut = await transcribeWithGeminiAudio(capture.audioBase64, capture.mimeType, settings, langHint);
+          } else if (candidateProvider === 'openai') {
+            candidateOut = await transcribeWithOpenAiWhisper(capture.audioBase64, capture.mimeType, settings, langHint);
+          }
+          if (candidateOut && (candidateOut.segments.length || candidateOut.words.length)) {
+            sttOut = candidateOut;
+            sttError = '';
+            result = alignByTranscriptMatch(sttOut.segments, beforeCtx.cues, exactCaptureStartVideoTime, {
+              maxSearchSec: 240,
+              currentOffsetSec: beforeCtx.offsetSec,
+              currentSyncRate: beforeCtx.syncRate,
+              playbackRate,
+              words: sttOut.words
+            });
 
-          // Cross-language fallback: if text didn't match (e.g. English audio + Chinese subtitles),
-          // use Whisper's music-free speech timestamps as a clean AI-VAD rhythm mask!
-          if (!result?.ok) {
-            const clipDurSec = (capture.actualDurationMs || durationMs) / 1000;
-            const aiVadEnv = buildSpeechEnvelopeFromSegments(sttOut.segments, sttOut.words, clipDurSec, 100);
-            if (aiVadEnv.length >= 30) {
-              const aiVadRes = alignByVadCorrelation(aiVadEnv, 100, beforeCtx.cues, exactCaptureStartVideoTime, {
-                maxShiftSec: 60,
-                currentOffsetSec: beforeCtx.offsetSec,
-                currentSyncRate: beforeCtx.syncRate,
-                playbackRate,
-                minScore: 0.30,
-                minZScore: 2.3,
-                minPeakMargin: 0.05,
-                methodTag: 'ai-vad'
-              });
-              if (aiVadRes.ok) {
-                result = aiVadRes;
+            // Cross-language fallback: if text didn't match (e.g. English audio + Chinese subtitles),
+            // use Whisper's music-free speech timestamps as a clean AI-VAD rhythm mask!
+            if (!result?.ok) {
+              const clipDurSec = (capture.actualDurationMs || durationMs) / 1000;
+              const aiVadEnv = buildSpeechEnvelopeFromSegments(sttOut.segments, sttOut.words, clipDurSec, 100);
+              if (aiVadEnv.length >= 30) {
+                const aiVadRes = alignByVadCorrelation(aiVadEnv, 100, beforeCtx.cues, exactCaptureStartVideoTime, {
+                  maxShiftSec: 60,
+                  currentOffsetSec: beforeCtx.offsetSec,
+                  currentSyncRate: beforeCtx.syncRate,
+                  playbackRate,
+                  minScore: 0.30,
+                  minZScore: 2.3,
+                  minPeakMargin: 0.05,
+                  methodTag: 'ai-vad'
+                });
+                if (aiVadRes.ok) {
+                  result = aiVadRes;
+                }
               }
             }
+            if (result?.ok) break;
           }
+        } catch (err) {
+          sttError = err?.message || String(err);
         }
-      } catch (err) {
-        sttError = err?.message || String(err);
       }
     }
 
-    // If user configured an AI STT provider and the API call itself failed, report the exact API error
+    // If user configured an AI STT provider and every AI STT call failed, report the exact API error
     // instead of silently letting noisy local VAD jump to a bogus offset!
     if (useAiStt && sttError && !result?.ok) {
       return {
