@@ -1438,7 +1438,30 @@ assert.ok(
   'overlay.js must detect in-place video source switches and flush page-bridge cache'
 );
 
-console.log('✅ All 40 CueTap v1.9.1 store-release verification suites passed!');
+// 41. v1.9.2 Hover-pause reliability fix (WMOVIES/VidSrc overlay hit-test, display:none->flex missed pointerenter & 350ms play guard)
+const overlayCode41 = fs.readFileSync(path.join(ROOT, 'content/overlay.js'), 'utf8');
+assert.ok(
+  overlayCode41.includes('let hoverPauseGuardUntil = 0;') &&
+    overlayCode41.includes('Date.now() < popoverPauseGuardUntil || Date.now() < hoverPauseGuardUntil') &&
+    overlayCode41.includes('hoverPauseGuardUntil = Date.now() + 350;') &&
+    overlayCode41.includes('let hoverUserUnpaused = false;'),
+  'overlay.js must guard hover-pause against player auto-resume for 350ms while respecting intentional user play'
+);
+assert.ok(
+  overlayCode41.includes("subBox.addEventListener('pointerover'") &&
+    overlayCode41.includes('function isPointInSubBox(x, y)') &&
+    overlayCode41.includes('{ capture: true, passive: true }') &&
+    overlayCode41.includes('function checkHoverPauseAfterRender()') &&
+    overlayCode41.includes('ui.checkHoverPauseAfterRender?.()') &&
+    overlayCode41.includes('z-index:2147483646'),
+  'overlay.js must implement triple-layer hover-pause (pointermove/pointerover, capture-phase bounding-rect hit-test, post-render check, and high z-index)'
+);
+assert.ok(
+  overlayCode41.includes('if (activeVideo && !videos.includes(activeVideo))'),
+  'pauseVideoForHover and pauseVideoForPopover must explicitly include Shadow-DOM activeVideo'
+);
+
+console.log('✅ All 41 CueTap v1.9.2 store-release verification suites passed!');
 
 
 

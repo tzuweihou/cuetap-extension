@@ -192,6 +192,12 @@
   let pausedByHover = false;
   let hoverResumeTimer = null;
   let popoverPauseGuardUntil = 0;
+  let hoverPauseGuardUntil = 0;
+  let hoverUserUnpaused = false;
+  let isPointerOverSubBox = false;
+  let lastPointerX = -1;
+  let lastPointerY = -1;
+  let lastPointerMoveAt = 0;
   let bottomOffsetPct = 10; // draggable vertical offset from bottom (percentage)
   let isWebFullscreen = false;
   let webFsTargetEl = null;
@@ -770,6 +776,12 @@
     activeVideoDuration = 0;
     activeVideoLastTime = 0;
     pendingBlobSrcSwitch = null;
+    pausedByHover = false;
+    hoverPauseGuardUntil = 0;
+    hoverUserUnpaused = false;
+    isPointerOverSubBox = false;
+    clearTimeout(hoverResumeTimer);
+    hoverResumeTimer = null;
     translationQueue.clear();
     clearTimeout(seekPretranslateTimer);
     seekPretranslateTimer = null;
@@ -1492,7 +1504,7 @@
       shadowHost = document.createElement('div');
       shadowHost.id = HOST_ID;
       shadowHost.style.cssText =
-        'position:absolute;inset:0;pointer-events:none;z-index:2147483640;overflow:visible;';
+        'position:absolute;inset:0;pointer-events:none;z-index:2147483646;overflow:visible;';
       shadowRoot = shadowHost.attachShadow({ mode: 'open' });
       buildShadowUI(shadowRoot);
     }
@@ -1636,12 +1648,15 @@
       video.addEventListener('play', () => {
         if (video !== activeVideo) return;
         registerVideoFrameWithBackend();
-        if (Date.now() < popoverPauseGuardUntil) {
+        if (Date.now() < popoverPauseGuardUntil || Date.now() < hoverPauseGuardUntil) {
           video.pause();
           return;
         }
         if (pausedByPopover) pausedByPopover = false;
-        if (pausedByHover) pausedByHover = false;
+        if (pausedByHover) {
+          pausedByHover = false;
+          if (isPointerOverSubBox) hoverUserUnpaused = true;
+        }
       });
     }
 
@@ -3166,17 +3181,32 @@
       scheduleToolbarHide(idleDelayMs);
     }
 
+    function isPointInElRect(x, y, el, pad = 4) {
+      if (!el || !el.isConnected) return false;
+      const r = el.getBoundingClientRect();
+      if (!r.width || !r.height) return false;
+      return x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad;
+    }
+
+    function isPointInSubBox(x, y) {
+      if (!subBox || subBox.classList.contains('empty')) return false;
+      return isPointInElRect(x, y, subBox, 4);
+    }
+
     function pauseVideoForHover() {
-      if (!settings.enabled || !settings.autoPauseOnSubtitleHover) return;
+      if (!settings.enabled || !settings.autoPauseOnSubtitleHover || hoverUserUnpaused || dragging) return;
       if (subBox.classList.contains('empty')) return;
       clearTimeout(hoverResumeTimer);
       if (!activeVideo || !activeVideo.isConnected) {
         activeVideo = findBestVideo();
       }
       const videos = Array.from(document.querySelectorAll('video'));
+      if (activeVideo && !videos.includes(activeVideo)) {
+        videos.unshift(activeVideo);
+      }
       let didPause = false;
       for (const v of videos) {
-        if (!v.paused) {
+        if (v && !v.paused) {
           v.pause();
           didPause = true;
           activeVideo = v;
@@ -3184,11 +3214,13 @@
       }
       if (didPause) {
         pausedByHover = true;
+        hoverPauseGuardUntil = Date.now() + 350;
       }
     }
 
     function resumeVideoFromHoverNow() {
       clearTimeout(hoverResumeTimer);
+      hoverPauseGuardUntil = 0;
       if (!pausedByHover || isToolbarLockedOpen()) return;
       pausedByHover = false;
       if (activeVideo && activeVideo.paused) {
@@ -3200,13 +3232,24 @@
       clearTimeout(hoverResumeTimer);
       if (!pausedByHover || isToolbarLockedOpen()) return;
       hoverResumeTimer = setTimeout(() => {
-        if (pausedByHover && !isToolbarLockedOpen()) {
+        if (pausedByHover && !isPointerOverSubBox && !isToolbarLockedOpen()) {
           pausedByHover = false;
+          hoverPauseGuardUntil = 0;
           if (activeVideo && activeVideo.paused) {
             activeVideo.play().catch(() => {});
           }
         }
       }, delayMs);
+    }
+
+    function checkHoverPauseAfterRender() {
+      if (!settings.enabled || !settings.autoPauseOnSubtitleHover || hoverUserUnpaused || dragging) return;
+      if (subBox.classList.contains('empty')) return;
+      // Catch Chromium missed pointerenter when subBox transitions display:none -> display:flex under a recently active cursor
+      if (Date.now() - lastPointerMoveAt <= 1500 && isPointInSubBox(lastPointerX, lastPointerY)) {
+        isPointerOverSubBox = true;
+        pauseVideoForHover();
+      }
     }
 
     function onSurfaceLeave() {
@@ -3221,8 +3264,15 @@
     }
 
     let lastPointerRevealAt = 0;
-    const onSurfacePointerMove = () => {
+    const onSurfacePointerMove = (e) => {
       const now = Date.now();
+      if (e.currentTarget === subBox && !subBox.classList.contains('empty')) {
+        isPointerOverSubBox = true;
+        clearTimeout(hoverResumeTimer);
+        if (!pausedByHover && !hoverUserUnpaused && activeVideo && !activeVideo.paused) {
+          pauseVideoForHover();
+        }
+      }
       if (container.classList.contains('bar-visible') && now - lastPointerRevealAt < 150) {
         return;
       }
@@ -3236,20 +3286,63 @@
         lastPointerRevealAt = Date.now();
         revealToolbar(2200);
         if (surface === subBox) {
+          isPointerOverSubBox = true;
           pauseVideoForHover();
         }
       });
       surface.addEventListener('pointermove', onSurfacePointerMove, { passive: true });
-      surface.addEventListener('pointerleave', onSurfaceLeave);
+      surface.addEventListener('pointerleave', () => {
+        if (surface === subBox) {
+          isPointerOverSubBox = false;
+          hoverUserUnpaused = false;
+        }
+        onSurfaceLeave();
+      });
     }
+    subBox.addEventListener('pointerover', () => {
+      if (subBox.classList.contains('empty')) return;
+      isPointerOverSubBox = true;
+      clearTimeout(hoverResumeTimer);
+      if (!pausedByHover && !hoverUserUnpaused && activeVideo && !activeVideo.paused) {
+        pauseVideoForHover();
+      }
+    });
 
-    // Lightweight top-edge hover reveal & bottom progress-bar immediate hide
+    // Capture-phase top-edge hover reveal, bottom scrubber hide & bounding-rect subtitle hover fallback
+    // (defeats player transparent click/control overlays on sites like WMOVIES/VidSrc that swallow subBox pointerenter)
     let lastEdgeScanAt = 0;
+    let lastSubHitTestAt = 0;
     document.addEventListener(
       'pointermove',
       (e) => {
         if (!settings.enabled || !shadowHost || !activeVideo || dragging) return;
         const now = Date.now();
+        lastPointerX = e.clientX;
+        lastPointerY = e.clientY;
+        lastPointerMoveAt = now;
+
+        if (settings.autoPauseOnSubtitleHover && now - lastSubHitTestAt >= 55) {
+          lastSubHitTestAt = now;
+          const insideSub = isPointInSubBox(e.clientX, e.clientY);
+          if (insideSub) {
+            isPointerOverSubBox = true;
+            clearTimeout(hoverResumeTimer);
+            if (!pausedByHover && !hoverUserUnpaused && !activeVideo.paused) {
+              pauseVideoForHover();
+            }
+          } else if (isPointerOverSubBox) {
+            const onOtherUi =
+              isPointInElRect(e.clientX, e.clientY, toolbar, 4) ||
+              (!moreMenu.classList.contains('hidden') && isPointInElRect(e.clientX, e.clientY, moreMenu, 4)) ||
+              (!popover.classList.contains('hidden') && isPointInElRect(e.clientX, e.clientY, popover, 4));
+            isPointerOverSubBox = false;
+            hoverUserUnpaused = false;
+            if (!onOtherUi) {
+              scheduleHoverResume(220);
+            }
+          }
+        }
+
         if (now - lastEdgeScanAt < 110) return;
         lastEdgeScanAt = now;
         const rect = shadowHost.getBoundingClientRect();
@@ -3264,7 +3357,7 @@
           hideToolbarNow();
         }
       },
-      { passive: true }
+      { capture: true, passive: true }
     );
 
     // Hover Quick-Gloss controller (360ms delay, cached, zero AI quota)
@@ -3377,6 +3470,9 @@
 
     // Clear stuck hover state & resume hover-paused video when cursor exits an embedded iframe or window
     const onWindowExit = () => {
+      isPointerOverSubBox = false;
+      hoverUserUnpaused = false;
+      hoverPauseGuardUntil = 0;
       hideGlossTip();
       hideToolbarNow();
       resumeVideoFromHoverNow();
@@ -3469,6 +3565,7 @@
       hudPill,
       glossTip,
       hideGlossTip,
+      checkHoverPauseAfterRender,
       popover,
       moreMenu,
       moreBtn,
@@ -4583,11 +4680,16 @@
     const origText = getCurrentOriginalText();
     if (!origText) {
       ui.subBox.classList.add('empty');
+      if (!pausedByHover) isPointerOverSubBox = false;
       ui.hideGlossTip?.();
       return;
     }
 
+    const wasEmpty = ui.subBox.classList.contains('empty');
     ui.subBox.classList.remove('empty');
+    if (wasEmpty) {
+      ui.checkHoverPauseAfterRender?.();
+    }
 
     const origChanged = ui.origLine.dataset.raw !== origText;
     if (origChanged) {
@@ -4673,6 +4775,7 @@
 
   function pauseVideoForPopover() {
     clearTimeout(hoverResumeTimer);
+    hoverPauseGuardUntil = 0;
     if (pausedByHover) {
       pausedByHover = false;
       pausedByPopover = true;
@@ -4684,6 +4787,9 @@
       activeVideo = findBestVideo();
     }
     const videos = Array.from(document.querySelectorAll('video'));
+    if (activeVideo && !videos.includes(activeVideo)) {
+      videos.unshift(activeVideo);
+    }
     let didPause = false;
     for (const v of videos) {
       if (!v.paused) {
