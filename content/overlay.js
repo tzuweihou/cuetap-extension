@@ -3876,7 +3876,8 @@
     if (payload.anchor && typeof payload.anchor.videoTime === 'number' && typeof payload.anchor.cueTime === 'number') {
       const canAutoDrift =
         payload.method === 'ai-stt' &&
-        (Number(payload.confidence) || 0) >= 0.65 &&
+        Boolean(payload.wordAnchored) &&
+        (Number(payload.confidence) || 0) >= 0.72 &&
         syncAnchors.length >= 1 &&
         Math.abs(payload.anchor.videoTime - syncAnchors[0].videoTime) >= 300;
 
@@ -3889,7 +3890,12 @@
           Math.abs(rawRate - 0.959) < 0.008 ||
           Math.abs(rawRate - 1.001) < 0.0025 ||
           Math.abs(rawRate - 0.999) < 0.0025;
-        if (rawRate >= 0.92 && rawRate <= 1.08 && Math.abs(rawRate - 1) >= 0.002 && (nearStandardFps || Math.abs(dv) >= 600)) {
+        if (
+          rawRate >= 0.92 &&
+          rawRate <= 1.08 &&
+          Math.abs(rawRate - 1) >= 0.002 &&
+          (nearStandardFps || (Math.abs(dv) >= 900 && Math.abs(rawRate - 1) >= 0.004))
+        ) {
           syncRate = Math.round(rawRate * 10000) / 10000;
           offsetSec = Math.round((payload.anchor.cueTime - payload.anchor.videoTime * syncRate) * 100) / 100;
           syncAnchors = [syncAnchors[0], payload.anchor];
@@ -3899,10 +3905,10 @@
           syncAnchors = [payload.anchor];
         }
       } else {
-        // Avoid corrupting syncRate on repeated Auto-Sync clicks over short spans or noisy VAD
+        // Avoid corrupting syncRate on repeated Auto-Sync clicks over short spans or non-word-anchored syncs
         syncRate = 1;
         offsetSec = Math.round((payload.anchor.cueTime - payload.anchor.videoTime) * 100) / 100;
-        syncAnchors = payload.method === 'ai-stt' ? [payload.anchor] : [];
+        syncAnchors = payload.method === 'ai-stt' && payload.wordAnchored ? [payload.anchor] : [];
       }
     }
     pendingRestoredSyncToast = false;
@@ -3910,10 +3916,13 @@
     onVideoTimeUpdate();
     reportSyncState(payload.method || 'auto', true);
 
+    const cueCountNote = payload.lockedCueCount >= 2 ? ` · ${payload.lockedCueCount}句鎖定` : '';
     const tag =
       payload.method === 'ai-stt'
         ? payload.wordAnchored
-          ? 'AI 詞級'
+          ? `AI 詞級${cueCountNote}`
+          : payload.acousticRefined
+          ? 'AI 語音＋聲學精修'
           : 'AI 語音'
         : payload.method === 'ai-vad'
         ? 'AI 語音節奏'
@@ -3931,7 +3940,7 @@
     ui.autoSyncBtn.disabled = autoSyncRunning;
     ui.autoSyncBtn.classList.toggle('active', autoSyncRunning);
     if (state === 'capturing') {
-      ui.autoSyncBtn.append(createSvgIcon('waveform', 12), document.createTextNode(`收音中 (${durationSec || 10}s)…`));
+      ui.autoSyncBtn.append(createSvgIcon('waveform', 12), document.createTextNode(`收音中 (${durationSec || 12}s)…`));
     } else if (state === 'analyzing') {
       ui.autoSyncBtn.append(createSvgIcon('waveform', 12), document.createTextNode('比對計算中…'));
     } else {
@@ -3941,8 +3950,8 @@
 
   async function triggerAutoSyncFromOverlay() {
     if (autoSyncRunning) return;
-    setAutoSyncButtonState('capturing', 10);
-    showHudToast('正在靜默收音 10 秒以自動對齊字幕…');
+    setAutoSyncButtonState('capturing', 12);
+    showHudToast('正在靜默收音 12 秒以自動對齊字幕…');
     const resp = await sendRuntimeMessage({ type: 'RUN_AUTO_SYNC' });
     setAutoSyncButtonState('idle');
     if (!resp?.ok) {
@@ -3950,16 +3959,97 @@
     }
   }
 
-  async function captureVideoAudioFallback({ durationMs = 10500, frameMs = 100, recordAudio = true }) {
+  function encodePcm16ToWavBuffer(chunks, totalSamples, sampleRate) {
+    const dataBytes = totalSamples * 2;
+    const buffer = new ArrayBuffer(44 + dataBytes);
+    const view = new DataView(buffer);
+    const putStr = (off, s) => {
+      for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+    };
+    putStr(0, 'RIFF');
+    view.setUint32(4, 36 + dataBytes, true);
+    putStr(8, 'WAVE');
+    putStr(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    putStr(36, 'data');
+    view.setUint32(40, dataBytes, true);
+    const out = new Int16Array(buffer, 44, totalSamples);
+    let offset = 0;
+    for (const chunk of chunks) {
+      out.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return buffer;
+  }
+
+  function normalizeRmsList(rmsSamples) {
+    if (!rmsSamples.length) return [];
+    const sorted = [...rmsSamples].sort((a, b) => a - b);
+    const noise = sorted[Math.floor(sorted.length * 0.2)] || 0;
+    const peak = sorted[Math.floor(sorted.length * 0.95)] || 0;
+    const span = Math.max(0.004, peak - noise);
+    const raw = rmsSamples.map((r) => Math.max(0, Math.min(1, (r - noise * 1.15) / span)));
+    return raw.map((v, i) => {
+      const p = i > 0 ? raw[i - 1] : v;
+      const n = i + 1 < raw.length ? raw[i + 1] : v;
+      return Math.round(((p + v * 2 + n) / 4) * 1000) / 1000;
+    });
+  }
+
+  function computeFallbackFineEnvelope(pcmChunks, totalSamples, sampleRate, binMs = 20) {
+    const samplesPerBin = Math.max(64, Math.round((sampleRate * binMs) / 1000));
+    const binCount = Math.floor(totalSamples / samplesPerBin);
+    if (binCount < 20) return [];
+    const dt = 1 / sampleRate;
+    const alphaHp = (1 / (2 * Math.PI * 280)) / (1 / (2 * Math.PI * 280) + dt);
+    const alphaLp = dt / (1 / (2 * Math.PI * 3400) + dt);
+    let prevIn = 0;
+    let prevHp = 0;
+    let prevLp = 0;
+    const bins = new Array(binCount);
+    let bi = 0;
+    let si = 0;
+    let sq = 0;
+    for (const chunk of pcmChunks) {
+      for (let i = 0; i < chunk.length && bi < binCount; i++) {
+        const x = chunk[i] / 32768;
+        const hp = alphaHp * (prevHp + x - prevIn);
+        prevIn = x;
+        prevHp = hp;
+        const lp = prevLp + alphaLp * (hp - prevLp);
+        prevLp = lp;
+        sq += lp * lp;
+        si++;
+        if (si === samplesPerBin) {
+          bins[bi++] = Math.sqrt(sq / samplesPerBin);
+          si = 0;
+          sq = 0;
+        }
+      }
+    }
+    return normalizeRmsList(bins);
+  }
+
+  async function captureVideoAudioFallback({ durationMs = 12000, frameMs = 100, recordAudio = true }) {
     if (!activeVideo) return { ok: false, error: '找不到作用中影片' };
     const captureFn = activeVideo.captureStream || activeVideo.mozCaptureStream;
     if (typeof captureFn !== 'function') {
       return { ok: false, error: '此播放器不支援直接擷取音軌' };
     }
+    const TARGET_RATE = 16000;
     let fullStream = null;
     let audioOnly = null;
     let audioCtx = null;
     let sampleTimer = null;
+    let scriptNode = null;
+    let silentGain = null;
+    let captureActive = false;
     try {
       fullStream = captureFn.call(activeVideo);
       const audioTracks = fullStream ? fullStream.getAudioTracks() : [];
@@ -3990,10 +4080,63 @@
       highpass.connect(bandpass);
       bandpass.connect(analyser);
 
+      const srcRate = audioCtx.sampleRate || 48000;
+      const ratio = srcRate / TARGET_RATE;
+      const pcm16kChunks = [];
+      let totalPcm16kSamples = 0;
+      let peakAbs = 0;
+      let firstSampleAt = 0;
+      let lastSampleAt = 0;
+      let dsAcc = 0;
+      let dsCount = 0;
+      let dsPhase = 0;
+
+      if (typeof audioCtx.createScriptProcessor === 'function') {
+        scriptNode = audioCtx.createScriptProcessor(4096, 1, 1);
+        silentGain = audioCtx.createGain();
+        silentGain.gain.value = 0;
+        scriptNode.onaudioprocess = (ev) => {
+          if (!captureActive) return;
+          const input = ev.inputBuffer.getChannelData(0);
+          if (!input || !input.length) return;
+          const now = Date.now();
+          if (!firstSampleAt) {
+            firstSampleAt = Math.round(now - (input.length / srcRate) * 1000);
+          }
+          lastSampleAt = now;
+          const outEst = Math.ceil((input.length + dsPhase) / ratio) + 2;
+          const outChunk = new Int16Array(outEst);
+          let outIdx = 0;
+          for (let i = 0; i < input.length; i++) {
+            const s = input[i];
+            const abs = s < 0 ? -s : s;
+            if (abs > peakAbs) peakAbs = abs;
+            dsAcc += s;
+            dsCount++;
+            dsPhase += 1;
+            if (dsPhase >= ratio) {
+              const avg = dsCount > 0 ? dsAcc / dsCount : s;
+              const clamped = avg < -1 ? -1 : avg > 1 ? 1 : avg;
+              outChunk[outIdx++] = clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767);
+              dsAcc = 0;
+              dsCount = 0;
+              dsPhase -= ratio;
+            }
+          }
+          if (outIdx > 0) {
+            pcm16kChunks.push(outIdx === outChunk.length ? outChunk : outChunk.subarray(0, outIdx));
+            totalPcm16kSamples += outIdx;
+          }
+        };
+        source.connect(scriptNode);
+        scriptNode.connect(silentGain);
+        silentGain.connect(audioCtx.destination);
+      }
+
       const rmsSamples = [];
       const buf = new Float32Array(analyser.fftSize);
       const freqBuf = new Uint8Array(fullAnalyser.frequencyBinCount);
-      const binHz = (audioCtx.sampleRate || 48000) / fullAnalyser.fftSize;
+      const binHz = srcRate / fullAnalyser.fftSize;
       const speechBinLo = Math.max(1, Math.floor(300 / binHz));
       const speechBinHi = Math.min(freqBuf.length - 1, Math.ceil(3400 / binHz));
       const lowBinHi = Math.max(1, Math.floor(240 / binHz));
@@ -4021,7 +4164,7 @@
       let recorder = null;
       let recorderDone = Promise.resolve(null);
       let mimeType = '';
-      if (recordAudio && typeof MediaRecorder !== 'undefined') {
+      if (recordAudio && !scriptNode && typeof MediaRecorder !== 'undefined') {
         for (const m of ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus']) {
           if (MediaRecorder.isTypeSupported(m)) {
             mimeType = m;
@@ -4041,61 +4184,101 @@
       }
 
       const startedAt = Date.now();
+      captureActive = true;
       if (recorder) {
         recorder.start(500);
       }
       sampleTimer = setInterval(sample, frameMs);
       sample();
-      await new Promise((r) => setTimeout(r, Math.max(3000, Math.min(20000, Number(durationMs) || 10500))));
+      await new Promise((r) => setTimeout(r, Math.max(3000, Math.min(20000, Number(durationMs) || 12000))));
+      captureActive = false;
       clearInterval(sampleTimer);
       const endedAt = Date.now();
 
-      let audioBase64 = '';
-      if (recorder && recorder.state !== 'inactive') {
-        recorder.stop();
-        const blob = await recorderDone;
-        if (blob && blob.size > 0 && blob.size <= 3_500_000) {
-          const ab = await blob.arrayBuffer();
-          const bytes = new Uint8Array(ab);
-          let bin = '';
-          for (let i = 0; i < bytes.length; i += 0x8000) {
-            bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-          }
-          audioBase64 = btoa(bin);
+      if (scriptNode) {
+        try {
+          scriptNode.onaudioprocess = null;
+          scriptNode.disconnect();
+        } catch {
+          // Ignore
         }
       }
 
       // Check if stream was muted by CORS taint (all zeros)
       const maxRms = rmsSamples.reduce((m, v) => (v > m ? v : m), 0);
-      if (maxRms < 1e-5) {
+      if (maxRms < 1e-5 && peakAbs < 1e-4) {
         return { ok: false, error: '此影片音軌受跨網域保護（靜音），請從右上角圖示或側欄執行自動對軸' };
       }
 
-      const sorted = [...rmsSamples].sort((a, b) => a - b);
-      const noise = sorted[Math.floor(sorted.length * 0.2)] || 0;
-      const peak = sorted[Math.floor(sorted.length * 0.95)] || 0;
-      const span = Math.max(0.004, peak - noise);
-      const raw = rmsSamples.map((r) => Math.max(0, Math.min(1, (r - noise * 1.15) / span)));
-      const vadEnvelope = raw.map((v, i) => {
-        const p = i > 0 ? raw[i - 1] : v;
-        const n = i + 1 < raw.length ? raw[i + 1] : v;
-        return Math.round(((p + v * 2 + n) / 4) * 1000) / 1000;
-      });
+      let audioBase64 = '';
+      let finalMime = 'audio/wav';
+      let exactAudioDurationSec = 0;
+      let fineVadEnvelope = [];
+
+      const abToBase64 = (ab) => {
+        const bytes = new Uint8Array(ab);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) {
+          bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+        }
+        return btoa(bin);
+      };
+
+      if (totalPcm16kSamples >= 8000) {
+        exactAudioDurationSec = totalPcm16kSamples / TARGET_RATE;
+        fineVadEnvelope = computeFallbackFineEnvelope(pcm16kChunks, totalPcm16kSamples, TARGET_RATE, 20);
+        if (recordAudio) {
+          const wavBuf = encodePcm16ToWavBuffer(pcm16kChunks, totalPcm16kSamples, TARGET_RATE);
+          if (wavBuf.byteLength <= 3_500_000) {
+            audioBase64 = abToBase64(wavBuf);
+            finalMime = 'audio/wav';
+          }
+        }
+      } else if (recorder && recorder.state !== 'inactive') {
+        finalMime = mimeType || 'audio/webm';
+        recorder.stop();
+        const blob = await recorderDone;
+        if (blob && blob.size > 0 && blob.size <= 3_500_000) {
+          audioBase64 = abToBase64(await blob.arrayBuffer());
+        }
+      }
 
       return {
         ok: true,
-        vadEnvelope,
+        vadEnvelope: normalizeRmsList(rmsSamples),
+        fineVadEnvelope,
+        fineFrameMs: 20,
         frameMs,
-        startedAt,
+        startedAt: firstSampleAt || startedAt,
+        firstSampleAt: firstSampleAt || startedAt,
+        lastSampleAt: lastSampleAt || endedAt,
         endedAt,
-        actualDurationMs: Math.max(1000, endedAt - startedAt),
+        exactAudioDurationSec,
+        actualDurationMs: exactAudioDurationSec > 0
+          ? Math.round(exactAudioDurationSec * 1000)
+          : Math.max(1000, endedAt - startedAt),
         audioBase64,
-        mimeType: mimeType || 'audio/webm'
+        mimeType: finalMime,
+        captureMode: totalPcm16kSamples >= 8000 ? 'pcm-wav' : 'media-recorder'
       };
     } catch (err) {
       return { ok: false, error: err?.message || '無法直接讀取影片音軌' };
     } finally {
+      captureActive = false;
       clearInterval(sampleTimer);
+      try {
+        if (scriptNode) {
+          scriptNode.onaudioprocess = null;
+          scriptNode.disconnect();
+        }
+      } catch {
+        // Ignore
+      }
+      try {
+        if (silentGain) silentGain.disconnect();
+      } catch {
+        // Ignore
+      }
       try {
         if (audioCtx) await audioCtx.close();
       } catch {

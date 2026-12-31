@@ -268,7 +268,7 @@ elSyncResetBtn?.addEventListener('click', async () => {
 elSpAutoSyncBtn?.addEventListener('click', async () => {
   elSpAutoSyncBtn.disabled = true;
   if (elSpAutoSyncLabel) elSpAutoSyncLabel.textContent = '收音中…';
-  setSyncStatusLine('正在靜默聆聽 10 秒影片對話，請保持影片正常播放…');
+  setSyncStatusLine('正在靜默聆聽 12 秒影片對話，請保持影片正常播放…');
   try {
     const resp = await chrome.runtime.sendMessage({ type: 'RUN_AUTO_SYNC' });
     if (resp?.ok) {
@@ -282,9 +282,10 @@ elSpAutoSyncBtn?.addEventListener('click', async () => {
           : resp.provider === 'openai'
           ? 'OpenAI'
           : '本機';
+      const cueNote = resp.lockedCueCount >= 2 ? `·${resp.lockedCueCount}句` : '';
       const tag =
         resp.method === 'ai-stt'
-          ? `${providerName}${resp.wordAnchored ? '詞級' : '語音'}比對`
+          ? `${providerName}${resp.wordAnchored ? `詞級${cueNote}` : resp.acousticRefined ? '語音+聲學精修' : '語音比對'}`
           : resp.method === 'ai-vad'
           ? `${providerName}語音節奏對齊`
           : '本機波形對齊';

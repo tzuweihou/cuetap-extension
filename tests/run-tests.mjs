@@ -220,7 +220,17 @@ for (const loc of locales) {
 }
 
 // 14. Verify 3-in-1 Auto-Sync Engine (Linear FPS drift, AI STT fuzzy match, Local VAD correlation)
-const { computeLinearSync, alignByTranscriptMatch, alignByVadCorrelation, buildSpeechEnvelopeFromSegments } = await import('../shared/sync-engine.js');
+const {
+  computeLinearSync,
+  alignByTranscriptMatch,
+  alignWordStreamToCueOnsets,
+  alignByVadCorrelation,
+  buildSpeechEnvelopeFromSegments,
+  resolveCaptureStartVideoTime,
+  refineOffsetWithAcousticOnset,
+  stripSubtitleNonSpeech,
+  tokenizeOrderedWords
+} = await import('../shared/sync-engine.js');
 assert.ok(fs.existsSync(path.join(ROOT, 'offscreen/audio-sync.html')), 'Offscreen HTML missing');
 assert.ok(manifest.permissions.includes('tabCapture') && manifest.permissions.includes('offscreen'), 'Must declare tabCapture & offscreen permissions');
 
@@ -1172,7 +1182,167 @@ assert.ok(
   'service-worker.js must give Gemini 2048 output tokens, enforce Gemini Audio schema, and iterate sttChain failover'
 );
 
-console.log('✅ All 38 CueTap v1.8.4 store-release verification suites passed!');
+// 39. v1.9.0 Auto-Sync Precision Overhaul (16kHz PCM WAV, dual-clock bracketing, direct cue-onset RANSAC, SDH stripping, 20ms acoustic refinement)
+// 39a. SDH/HI speaker prefixes & contraction expansion
+assert.equal(
+  stripSubtitleNonSpeech('ELIZABETH: [sighs]\n- I\'m not going anywhere.'),
+  "I'm not going anywhere.",
+  'Must strip uppercase SDH speaker prefixes, brackets, and dialogue dashes'
+);
+assert.deepEqual(
+  tokenizeOrderedWords("ELIZABETH: I'm not going anywhere."),
+  ['i', 'am', 'not', 'going', 'anywhere'],
+  'Must preserve 1-char words (I/a) and expand contractions for exact onset matching'
+);
+
+// 39b. Multi-cue Direct Cue-Onset RANSAC with dramatic 2.2s mid-cue pause, SDH labels, misheard first word, and 1 outlier cue
+// Ground truth offset = +4.20s (captureStartVideoTime = 200.0s -> cueTime = videoTime + 4.20s)
+const multiCueTrack = [
+  { start: 190.0, end: 193.0, text: 'Earlier unrelated dialogue line.' },
+  // Cue 1 starts at 205.20 -> spoken at clip t=1.00 (200+1.00=201.00 -> offset=+4.20s), with 2.2s mid-cue pause!
+  { start: 205.20, end: 210.40, text: 'ELIZABETH: I told you... we are never going back there.' },
+  // Cue 2 starts at 211.00 -> spoken at clip t=6.80 (offset=+4.20s), word 0 "Well" misheard as "We'll"
+  { start: 211.00, end: 213.30, text: '- Well maybe you should listen carefully.' },
+  // Cue 3 starts at 214.12 -> spoken at clip t=9.90 (offset=+4.22s, clean exact onset)
+  { start: 214.12, end: 216.20, text: 'ROY: Everybody stay calm right now.' },
+  // Cue 4 fansubbed 0.30s early (outlier at +3.90s)
+  { start: 216.10, end: 218.00, text: 'Open the door immediately please.' }
+];
+const multiCueWords = [
+  // Cue 1: "I" at 1.00, dramatic 2.2s pause before "we" at 3.80!
+  { word: 'I', start: 1.00, end: 1.15 },
+  { word: 'told', start: 1.15, end: 1.40 },
+  { word: 'you', start: 1.40, end: 1.60 },
+  { word: 'we', start: 3.80, end: 3.95 },
+  { word: 'are', start: 3.95, end: 4.10 },
+  { word: 'never', start: 4.10, end: 4.45 },
+  { word: 'going', start: 4.45, end: 4.80 },
+  { word: 'back', start: 4.80, end: 5.10 },
+  { word: 'there', start: 5.10, end: 5.50 },
+  // Cue 2: misheard word 0 ("Wheel" instead of "Well") at 6.80
+  { word: 'Wheel', start: 6.80, end: 7.05 },
+  { word: 'maybe', start: 7.08, end: 7.40 },
+  { word: 'you', start: 7.40, end: 7.55 },
+  { word: 'should', start: 7.55, end: 7.80 },
+  { word: 'listen', start: 7.80, end: 8.20 },
+  { word: 'carefully', start: 8.20, end: 8.80 },
+  // Cue 3: exact onset at 9.90
+  { word: 'Everybody', start: 9.90, end: 10.40 },
+  { word: 'stay', start: 10.40, end: 10.70 },
+  { word: 'calm', start: 10.70, end: 11.00 },
+  { word: 'right', start: 11.00, end: 11.30 },
+  { word: 'now', start: 11.30, end: 11.60 },
+  // Cue 4: fansubbed 0.30s early (spoken at 12.20 vs cue 216.10 -> +3.90s)
+  { word: 'Open', start: 12.20, end: 12.50 },
+  { word: 'the', start: 12.50, end: 12.65 },
+  { word: 'door', start: 12.65, end: 12.95 },
+  { word: 'immediately', start: 12.95, end: 13.50 },
+  { word: 'please', start: 13.50, end: 13.80 }
+];
+const multiRes = alignByTranscriptMatch([], multiCueTrack, 200.0, { words: multiCueWords });
+assert.equal(multiRes.ok, true, 'Multi-cue word-onset alignment must succeed');
+assert.equal(multiRes.wordAnchored, true, 'Must report wordAnchored=true');
+assert.ok(multiRes.lockedCueCount >= 3, `Expected >= 3 locked cues, got ${multiRes.lockedCueCount}`);
+assert.ok(
+  Math.abs(multiRes.offsetSec - 4.20) <= 0.08,
+  `Weighted median across cue onsets must nail +4.20s within ±0.08s, got ${multiRes.offsetSec}`
+);
+
+// 39c. Dual-clock captureStartVideoTime recovers from 1.8s startup buffering during tabCapture/offscreen init
+const bufferedClock = resolveCaptureStartVideoTime(
+  { currentTime: 100.0, wallNow: 10000 },
+  { hasVideo: true, currentTime: 112.42, wallNow: 24220 },
+  {
+    captureMode: 'pcm-wav',
+    firstSampleAt: 12200, // 2.2s after beforeCtx, during which video buffered 1.8s and only reached 100.40s
+    lastSampleAt: 24200,
+    exactAudioDurationSec: 12.0
+  },
+  1.0
+);
+assert.equal(bufferedClock.source, 'after-backproject', 'Must trust afterCtx back-projection when startup buffering caused clock skew');
+assert.ok(
+  Math.abs(bufferedClock.videoTime - 100.40) <= 0.03,
+  `Expected exact start videoTime ~100.40s (healing 1.8s buffering skew), got ${bufferedClock.videoTime}`
+);
+const smoothClock = resolveCaptureStartVideoTime(
+  { currentTime: 100.0, wallNow: 10000 },
+  { hasVideo: true, currentTime: 112.82, wallNow: 22830 },
+  {
+    captureMode: 'pcm-wav',
+    firstSampleAt: 10800,
+    lastSampleAt: 22800,
+    exactAudioDurationSec: 12.0
+  },
+  1.0
+);
+assert.equal(smoothClock.source, 'dual-avg', 'Must average both clocks when skew <= 0.25s');
+assert.ok(Math.abs(smoothClock.videoTime - 100.80) <= 0.03, `Expected ~100.80s, got ${smoothClock.videoTime}`);
+
+// 39d. 20ms Acoustic Onset Refinement snaps Gemini Audio's +1.15s sloppy timestamp back to true +10.00s
+const refineCues = [
+  { start: 111.0, end: 113.2, text: 'First spoken sentence.' },
+  { start: 115.0, end: 117.4, text: 'Second spoken sentence.' },
+  { start: 118.8, end: 120.6, text: 'Third spoken sentence.' }
+];
+// True offset = +10.00s at captureStartVideoTime = 100.0s -> speech in 20ms bins at t=[1.0..3.2], [5.0..7.4], [8.8..10.6]
+const fineEnv = Array.from({ length: 600 }, (_, i) => {
+  const t = i * 0.02;
+  const active = (t >= 1.0 && t <= 3.2) || (t >= 5.0 && t <= 7.4) || (t >= 8.8 && t <= 10.6);
+  return active ? 0.92 : 0.04;
+});
+const refinedRes = refineOffsetWithAcousticOnset(11.15, fineEnv, 20, refineCues, 100.0, {
+  maxRefineSec: 1.8,
+  currentSyncRate: 1,
+  playbackRate: 1
+});
+assert.equal(refinedRes.applied, true, '20ms acoustic refinement must correct coarse Gemini +1.15s error');
+assert.ok(
+  Math.abs(refinedRes.offsetSec - 10.0) <= 0.12,
+  `Expected acoustic-refined offset ~10.00s, got ${refinedRes.offsetSec}`
+);
+
+// 39e. Whisper silence hallucination ("Thank you.") must NOT yank the timeline
+const hallucinationCues = [
+  { start: 40.0, end: 42.0, text: 'Thank you.' },
+  { start: 160.0, end: 163.0, text: 'Let us inspect the engine room right now.' }
+];
+const hallRes = alignByTranscriptMatch(
+  [{ start: 0.5, end: 1.8, text: 'Thank you.' }],
+  hallucinationCues,
+  160.0,
+  {
+    words: [
+      { word: 'Thank', start: 0.5, end: 0.9 },
+      { word: 'you', start: 0.9, end: 1.3 }
+    ]
+  }
+);
+assert.equal(hallRes.ok, false, 'Single-cue Whisper silence hallucination must be rejected');
+
+// 39f. Code contracts for v1.9.0 PCM WAV capture, WAV upload, dual-clock sync & wordAnchored drift guard
+const offscreenCode39 = fs.readFileSync(path.join(ROOT, 'offscreen/audio-sync.js'), 'utf8');
+assert.ok(
+  offscreenCode39.includes('encodeInt16ChunksToWav') &&
+    offscreenCode39.includes('computeFineSpeechEnvelope') &&
+    offscreenCode39.includes('silentAudio') &&
+    offscreenCode39.includes("captureMode: totalPcm16kSamples >= 8000 ? 'pcm-wav'"),
+  'offscreen/audio-sync.js must capture sample-accurate 16kHz PCM WAV, 20ms speech envelope, and reject silent clips'
+);
+assert.ok(
+  swCode31.includes("cleanMime.includes('wav') ? 'wav'") &&
+    swCode31.includes('resolveCaptureStartVideoTime') &&
+    swCode31.includes('refineOffsetWithAcousticOnset') &&
+    swCode31.includes('useAiStt ? 12000 : 14000'),
+  'service-worker.js must upload WAV, use dual-clock bracketing, run 20ms acoustic refinement, and capture 12s for AI STT'
+);
+assert.ok(
+  overlayCode.includes('Boolean(payload.wordAnchored)') &&
+    overlayCode.includes('encodePcm16ToWavBuffer'),
+  'overlay.js must restrict 2-point auto-drift to wordAnchored anchors and support PCM WAV fallback capture'
+);
+
+console.log('✅ All 39 CueTap v1.9.0 store-release verification suites passed!');
 
 
 

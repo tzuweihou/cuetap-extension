@@ -1,6 +1,12 @@
 import { DEFAULT_SETTINGS, LEGACY_STORAGE_KEYS, STORAGE_KEYS, isSiteDisabled, normalizeSiteDomain } from '../shared/constants.js';
 import { createCard, getCardMastery, reviewCard, sanitizeThumbnail } from '../shared/srs.js';
-import { alignByTranscriptMatch, alignByVadCorrelation, buildSpeechEnvelopeFromSegments } from '../shared/sync-engine.js';
+import {
+  alignByTranscriptMatch,
+  alignByVadCorrelation,
+  buildSpeechEnvelopeFromSegments,
+  refineOffsetWithAcousticOnset,
+  resolveCaptureStartVideoTime
+} from '../shared/sync-engine.js';
 
 const CACHE_KEY = 'cuetap_trans_cache_v1';
 const FURIGANA_CACHE_KEY = 'cuetap_furigana_cache_v1';
@@ -1739,8 +1745,8 @@ function parseWhisperVerboseResponse(data) {
 }
 
 async function postWhisperTranscription(endpoint, apiKey, model, audioBase64, mimeType, langHint, withWordGranularity = true, timeoutMs = 22000) {
-  const cleanMime = (mimeType || 'audio/webm').split(';')[0];
-  const ext = cleanMime.includes('ogg') ? 'ogg' : 'webm';
+  const cleanMime = (mimeType || 'audio/wav').split(';')[0];
+  const ext = cleanMime.includes('wav') ? 'wav' : cleanMime.includes('ogg') ? 'ogg' : 'webm';
   const bytes = base64ToUint8Array(audioBase64);
   const form = new FormData();
   form.append('file', new Blob([bytes], { type: cleanMime }), `clip.${ext}`);
@@ -1953,7 +1959,7 @@ async function handleRunAutoSync(message, sender) {
     const sttChain = resolveSttProviderChain(settings);
     let sttProvider = sttChain[0] || 'vad';
     const useAiStt = sttChain.length > 0;
-    const durationMs = useAiStt ? 10500 : 14000;
+    const durationMs = useAiStt ? 12000 : 14000;
 
     broadcastAutoSyncStatus(tabId, {
       state: 'capturing',
@@ -1988,6 +1994,13 @@ async function handleRunAutoSync(message, sender) {
       }
     }
 
+    if (capture?.silentAudio) {
+      return {
+        ok: false,
+        error: capture.error || '未偵測到影片人聲或音訊輸出，請於角色說話時重試'
+      };
+    }
+
     // Graceful fallback: direct same-origin video.captureStream() inside the player frame
     if (!capture?.ok) {
       const fallbackCap = await sendToVideoFrame(tabId, {
@@ -2014,7 +2027,7 @@ async function handleRunAutoSync(message, sender) {
 
     const playbackRate = Number(beforeCtx.playbackRate) || 1;
 
-    // Verify playback wasn't paused or seeked mid-capture (accounting for offscreen startup + encoding time)
+    // Verify playback wasn't paused, buffered heavily, or seeked mid-capture
     const afterCtx = await sendToVideoFrame(tabId, { type: 'GET_SYNC_CONTEXT' });
     if (afterCtx?.hasVideo) {
       const actualVideoDelta = afterCtx.currentTime - beforeCtx.currentTime;
@@ -2023,17 +2036,19 @@ async function handleRunAutoSync(message, sender) {
           ? (afterCtx.wallNow - beforeCtx.wallNow) / 1000
           : (capture.actualDurationMs || durationMs) / 1000;
       const expectedVideoDelta = wallSpanSec * playbackRate;
-      if (actualVideoDelta < 1.5 || Math.abs(actualVideoDelta - expectedVideoDelta) > Math.max(3.5, expectedVideoDelta * 0.45)) {
-        return { ok: false, error: '收音期間偵測到跳轉或暫停，請保持正常播放並重試' };
+      const minAudioVideoDelta =
+        capture.exactAudioDurationSec > 4 ? capture.exactAudioDurationSec * playbackRate - 2.0 : 1.5;
+      if (
+        actualVideoDelta < Math.max(1.5, minAudioVideoDelta) ||
+        Math.abs(actualVideoDelta - expectedVideoDelta) > Math.max(2.6, expectedVideoDelta * 0.32)
+      ) {
+        return { ok: false, error: '收音期間偵測到跳轉、暫停或網路卡頓緩衝，請保持流暢播放後重試' };
       }
     }
 
-    // CRITICAL: compensate for offscreen/getUserMedia startup latency (often 0.8–2.2s!)
-    const startupDelaySec =
-      capture.startedAt && beforeCtx.wallNow
-        ? Math.max(0, Math.min(8, (capture.startedAt - beforeCtx.wallNow) / 1000))
-        : 0;
-    const exactCaptureStartVideoTime = beforeCtx.currentTime + startupDelaySec * playbackRate;
+    // Dual-clock bracketing: anchors PCM sample #0 using exactAudioDurationSec + afterCtx back-projection
+    const clockSync = resolveCaptureStartVideoTime(beforeCtx, afterCtx, capture, playbackRate);
+    const exactCaptureStartVideoTime = clockSync.videoTime;
     const effectiveFrameMs =
       Array.isArray(capture.vadEnvelope) && capture.vadEnvelope.length > 1 && capture.actualDurationMs
         ? capture.actualDurationMs / capture.vadEnvelope.length
@@ -2071,10 +2086,40 @@ async function handleRunAutoSync(message, sender) {
               words: sttOut.words
             });
 
+            // Fine 20ms acoustic onset refinement for coarse LLM timestamps (e.g. Gemini Audio without word timestamps)
+            if (
+              result?.ok &&
+              result.method === 'ai-stt' &&
+              !result.wordAnchored &&
+              Array.isArray(capture.fineVadEnvelope) &&
+              capture.fineVadEnvelope.length >= 60
+            ) {
+              const refined = refineOffsetWithAcousticOnset(
+                result.offsetSec,
+                capture.fineVadEnvelope,
+                capture.fineFrameMs || 20,
+                beforeCtx.cues,
+                exactCaptureStartVideoTime,
+                {
+                  maxRefineSec: 1.8,
+                  currentSyncRate: beforeCtx.syncRate,
+                  playbackRate
+                }
+              );
+              if (refined.applied) {
+                result.offsetSec = refined.offsetSec;
+                result.acousticRefined = true;
+                result.alreadySynced = Math.abs(result.offsetSec - (Number(beforeCtx.offsetSec) || 0)) <= 0.18;
+              }
+            }
+
             // Cross-language fallback: if text didn't match (e.g. English audio + Chinese subtitles),
             // use Whisper's music-free speech timestamps as a clean AI-VAD rhythm mask!
             if (!result?.ok) {
-              const clipDurSec = (capture.actualDurationMs || durationMs) / 1000;
+              const clipDurSec =
+                capture.exactAudioDurationSec > 0
+                  ? capture.exactAudioDurationSec
+                  : (capture.actualDurationMs || durationMs) / 1000;
               const aiVadEnv = buildSpeechEnvelopeFromSegments(sttOut.segments, sttOut.words, clipDurSec, 100);
               if (aiVadEnv.length >= 30) {
                 const aiVadRes = alignByVadCorrelation(aiVadEnv, 100, beforeCtx.cues, exactCaptureStartVideoTime, {
@@ -2148,6 +2193,8 @@ async function handleRunAutoSync(message, sender) {
         syncRate: result.syncRate,
         method: result.method,
         wordAnchored: Boolean(result.wordAnchored),
+        acousticRefined: Boolean(result.acousticRefined),
+        lockedCueCount: Number(result.lockedCueCount) || 0,
         provider: result.method === 'ai-stt' || result.method === 'ai-vad' ? sttProvider : 'vad',
         confidence: result.confidence,
         matchedText: result.matchedText || '',
@@ -2180,6 +2227,10 @@ async function handleRunAutoSync(message, sender) {
       anchorCount: finalAnchors.length,
       method: result.method,
       wordAnchored: Boolean(result.wordAnchored),
+      acousticRefined: Boolean(result.acousticRefined),
+      lockedCueCount: Number(result.lockedCueCount) || 0,
+      captureMode: capture.captureMode || 'media-recorder',
+      clockSource: clockSync.source,
       provider: result.method === 'ai-stt' || result.method === 'ai-vad' ? sttProvider : 'vad',
       confidence: result.confidence,
       matchedText: result.matchedText || ''

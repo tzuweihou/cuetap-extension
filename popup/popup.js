@@ -315,7 +315,7 @@ async function init() {
     if (!msg || msg.type !== 'AUTO_SYNC_STATUS') return;
     if (msg.state === 'capturing') {
       if (elAutoSyncBtn) elAutoSyncBtn.disabled = true;
-      if (elAutoSyncLabel) elAutoSyncLabel.textContent = `收音中(${msg.durationSec || 10}s)`;
+      if (elAutoSyncLabel) elAutoSyncLabel.textContent = `收音中(${msg.durationSec || 12}s)`;
       showSyncFeedback('正在靜默聆聽影片對話，請保持影片正常播放…');
     } else if (msg.state === 'analyzing') {
       if (elAutoSyncLabel) elAutoSyncLabel.textContent = '比對中…';
@@ -326,7 +326,7 @@ async function init() {
   elAutoSyncBtn?.addEventListener('click', async () => {
     elAutoSyncBtn.disabled = true;
     if (elAutoSyncLabel) elAutoSyncLabel.textContent = '收音中…';
-    showSyncFeedback('正在背景靜默收音 10 秒，可繼續正常播放…');
+    showSyncFeedback('正在背景靜默收音 12 秒，可繼續正常播放…');
     try {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       const resp = await chrome.runtime.sendMessage({
@@ -343,9 +343,10 @@ async function init() {
             : resp.provider === 'openai'
             ? 'OpenAI'
             : '本機';
+        const cueNote = resp.lockedCueCount >= 2 ? `·${resp.lockedCueCount}句` : '';
         const modeTag =
           resp.method === 'ai-stt'
-            ? `${providerName}${resp.wordAnchored ? '詞級' : '語音'}`
+            ? `${providerName}${resp.wordAnchored ? `詞級${cueNote}` : resp.acousticRefined ? '語音+聲學' : '語音'}`
             : resp.method === 'ai-vad'
             ? `${providerName}節奏`
             : '本機波形';
