@@ -5023,11 +5023,14 @@
     if (!resp?.ok || !resp.result || resp.result.error) {
       clearEl(ui.popover);
       const { header: errHeader } = buildGrammarHeader();
-      ui.popover.append(
-        errHeader,
-        loadingHero,
-        createEl('div', 'lg-pop-note', resp?.result?.error || resp?.error || '句子解析失敗')
-      );
+      const errBox = createEl('div', 'lg-gr-free-card');
+      errBox.appendChild(createEl('div', '', resp?.result?.error || resp?.error || '句子解析失敗'));
+      const retryBtn = createEl('button', 'lg-expr-save', '↻ 重新解析');
+      retryBtn.type = 'button';
+      retryBtn.style.marginTop = '8px';
+      retryBtn.addEventListener('click', () => openGrammarPopover(sentence, { bypassCache: true }));
+      errBox.appendChild(retryBtn);
+      ui.popover.append(errHeader, loadingHero, errBox);
       return;
     }
 

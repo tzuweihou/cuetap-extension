@@ -1096,7 +1096,41 @@ assert.ok(
   'page-bridge.js must auto-switch YouTube CC to spokenLang once per video without fighting manual overrides'
 );
 
-console.log('✅ All 36 CueTap v1.8.2 store-release verification suites passed!');
+// 37. v1.8.3 Groq 429 TPM rate-limit resilience (lean token cap, dual-model failover, friendly zh-TW error formatting)
+const retrySecMatch = swCode31.match(/function extractRetryAfterSeconds[\s\S]*?\n\}/);
+const friendlyErrMatch = swCode31.match(/function formatFriendlyApiError[\s\S]*?\n\}/);
+assert.ok(retrySecMatch && friendlyErrMatch, 'Rate-limit helper functions must exist in service-worker.js');
+const errHelpers = new Function(`
+  ${retrySecMatch[0]}
+  ${friendlyErrMatch[0]}
+  return { extractRetryAfterSeconds, formatFriendlyApiError };
+`)();
+assert.equal(
+  errHelpers.extractRetryAfterSeconds('{"error":{"message":"Rate limit reached... Please try again in 4.2s."}}'),
+  4.2,
+  'Must extract seconds from Groq 429 message'
+);
+assert.equal(
+  errHelpers.extractRetryAfterSeconds('Please try again in 1m12.5s'),
+  72.5,
+  'Must extract minutes+seconds from 429 message'
+);
+const friendly429 = errHelpers.formatFriendlyApiError(
+  'Groq',
+  429,
+  '{"error":{"message":"Rate limit reached for model openai/gpt-oss-20b. Please try again in 6.1s."}}'
+);
+assert.ok(
+  friendly429.includes('每分鐘上限') && friendly429.includes('7 秒') && !friendly429.includes('{"error"'),
+  'Groq 429 error must be formatted as friendly zh-TW guidance with rounded wait seconds, not raw JSON'
+);
+assert.ok(
+  swCode31.includes("const GROQ_FAILOVER_MODELS = ['openai/gpt-oss-20b', 'openai/gpt-oss-120b']") &&
+    swCode31.includes('const tokenCap = isJapanese ? 1150 : 900'),
+  'service-worker.js must enable Groq dual-model 429 failover and lean 900/1150 token cap'
+);
+
+console.log('✅ All 37 CueTap v1.8.3 store-release verification suites passed!');
 
 
 

@@ -406,6 +406,38 @@ function hasAiConfigured(settings) {
   );
 }
 
+function extractRetryAfterSeconds(rawErrText, retryAfterHeader = '') {
+  const hdr = Number(retryAfterHeader);
+  if (Number.isFinite(hdr) && hdr > 0) return hdr;
+  const s = String(rawErrText || '');
+  const minSec = s.match(/try again in\s*(\d+)m([\d.]+)s/i);
+  if (minSec) return Number(minSec[1]) * 60 + Number(minSec[2]);
+  const secOnly = s.match(/try again in\s*([\d.]+)\s*s/i);
+  if (secOnly) return Number(secOnly[1]);
+  const msOnly = s.match(/try again in\s*([\d.]+)\s*ms/i);
+  if (msOnly) return Number(msOnly[1]) / 1000;
+  return 0;
+}
+
+function formatFriendlyApiError(providerLabel, status, rawErrText, retryAfterHeader = '') {
+  if (status === 429) {
+    const waitSec = extractRetryAfterSeconds(rawErrText, retryAfterHeader);
+    const waitText = waitSec > 0 ? `請約 ${Math.max(1, Math.ceil(waitSec))} 秒後再點重試` : '請稍等數秒後再點重試';
+    return `${providerLabel} 免費額度暫達每分鐘上限（429），${waitText}。若常出現此訊息，建議確認側欄已勾選「字幕翻譯使用免費引擎」以節省額度。`;
+  }
+  if (status === 401 || status === 403) {
+    return `${providerLabel} API 金鑰無效或權限不足（${status}），請至側欄「AI 設定」檢查金鑰。`;
+  }
+  let cleanMsg = '';
+  try {
+    const parsed = JSON.parse(String(rawErrText || ''));
+    cleanMsg = String(parsed?.error?.message || parsed?.message || '').trim();
+  } catch {
+    cleanMsg = String(rawErrText || '').trim();
+  }
+  return `${providerLabel} API ${status}${cleanMsg ? `：${cleanMsg.slice(0, 140)}` : ''}`;
+}
+
 async function callOpenAICompatibleJson({
   baseUrl,
   apiKey,
@@ -413,7 +445,7 @@ async function callOpenAICompatibleJson({
   prompt,
   providerLabel = 'OpenAI',
   jsonSchema = null,
-  maxTokens = 1800
+  maxTokens = 900
 }) {
   const base = String(baseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '');
   const isGroqGptOss = providerLabel === 'Groq' && /gpt-oss/i.test(String(model || ''));
@@ -464,65 +496,140 @@ async function callOpenAICompatibleJson({
   }
   if (!resp.ok) {
     const errText = await resp.text();
-    throw new Error(`${providerLabel} API ${resp.status}: ${errText.slice(0, 160)}`);
+    const retryAfterHdr = resp.headers?.get?.('retry-after') || '';
+    const err = new Error(formatFriendlyApiError(providerLabel, resp.status, errText, retryAfterHdr));
+    err.status = resp.status;
+    err.retryAfterSec = extractRetryAfterSeconds(errText, retryAfterHdr);
+    throw err;
   }
   const json = await resp.json();
   const text = json?.choices?.[0]?.message?.content || '';
   return extractJsonObject(text);
 }
 
+async function callGeminiJson(prompt, settings, { geminiSchema = null, maxTokens = 950 } = {}) {
+  const model = settings.geminiModel || 'gemini-3.5-flash-lite';
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(settings.geminiApiKey.trim())}`;
+  const sendGemini = async (withSchema) => {
+    const generationConfig = {
+      responseMimeType: 'application/json',
+      temperature: 0.2,
+      maxOutputTokens: maxTokens
+    };
+    if (withSchema && geminiSchema) {
+      generationConfig.responseSchema = geminiSchema;
+    }
+    return fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig
+      })
+    });
+  };
+  let resp = await sendGemini(Boolean(geminiSchema));
+  if (resp.status === 400 && geminiSchema) {
+    resp = await sendGemini(false);
+  }
+  if (!resp.ok) {
+    const errText = await resp.text();
+    const retryAfterHdr = resp.headers?.get?.('retry-after') || '';
+    const err = new Error(formatFriendlyApiError('Gemini', resp.status, errText, retryAfterHdr));
+    err.status = resp.status;
+    err.retryAfterSec = extractRetryAfterSeconds(errText, retryAfterHdr);
+    throw err;
+  }
+  const json = await resp.json();
+  const parts = json?.candidates?.[0]?.content?.parts || [];
+  const nonThoughtText = parts
+    .filter((p) => p && !p.thought && typeof p.text === 'string')
+    .map((p) => p.text)
+    .join('\n');
+  const text = nonThoughtText || parts.map((p) => (p && typeof p.text === 'string' ? p.text : '')).join('\n');
+  return extractJsonObject(text);
+}
+
+const GROQ_FAILOVER_MODELS = ['openai/gpt-oss-20b', 'openai/gpt-oss-120b'];
+
 async function callAIJson(prompt, settings, options = {}) {
-  const { jsonSchema = null, geminiSchema = null, maxTokens = 1800 } = options || {};
+  const { jsonSchema = null, geminiSchema = null, maxTokens = 950 } = options || {};
 
   if (settings.aiProvider === 'gemini' && settings.geminiApiKey) {
-    const model = settings.geminiModel || 'gemini-3.5-flash-lite';
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(settings.geminiApiKey.trim())}`;
-    const sendGemini = async (withSchema) => {
-      const generationConfig = {
-        responseMimeType: 'application/json',
-        temperature: 0.2,
-        maxOutputTokens: maxTokens
-      };
-      if (withSchema && geminiSchema) {
-        generationConfig.responseSchema = geminiSchema;
+    try {
+      return await callGeminiJson(prompt, settings, { geminiSchema, maxTokens });
+    } catch (err) {
+      // Automatic failover to Groq if user also configured a Groq key and Gemini hit 429
+      if (err?.status === 429 && settings.groqApiKey) {
+        return callOpenAICompatibleJson({
+          baseUrl: 'https://api.groq.com/openai/v1',
+          apiKey: settings.groqApiKey,
+          model: settings.groqModel || 'openai/gpt-oss-20b',
+          prompt,
+          providerLabel: 'Groq',
+          jsonSchema,
+          maxTokens
+        });
       }
-      return fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          generationConfig
-        })
-      });
-    };
-    let resp = await sendGemini(Boolean(geminiSchema));
-    if (resp.status === 400 && geminiSchema) {
-      resp = await sendGemini(false);
+      throw err;
     }
-    if (!resp.ok) {
-      const errText = await resp.text();
-      throw new Error(`Gemini API ${resp.status}: ${errText.slice(0, 160)}`);
-    }
-    const json = await resp.json();
-    const parts = json?.candidates?.[0]?.content?.parts || [];
-    const nonThoughtText = parts
-      .filter((p) => p && !p.thought && typeof p.text === 'string')
-      .map((p) => p.text)
-      .join('\n');
-    const text = nonThoughtText || parts.map((p) => (p && typeof p.text === 'string' ? p.text : '')).join('\n');
-    return extractJsonObject(text);
   }
 
   if (settings.aiProvider === 'groq' && settings.groqApiKey) {
-    return callOpenAICompatibleJson({
-      baseUrl: 'https://api.groq.com/openai/v1',
-      apiKey: settings.groqApiKey,
-      model: settings.groqModel || 'openai/gpt-oss-20b',
-      prompt,
-      providerLabel: 'Groq',
-      jsonSchema,
-      maxTokens
-    });
+    const primaryModel = settings.groqModel || 'openai/gpt-oss-20b';
+    try {
+      return await callOpenAICompatibleJson({
+        baseUrl: 'https://api.groq.com/openai/v1',
+        apiKey: settings.groqApiKey,
+        model: primaryModel,
+        prompt,
+        providerLabel: 'Groq',
+        jsonSchema,
+        maxTokens
+      });
+    } catch (err) {
+      if (err?.status === 429) {
+        // 1. Try alternate Groq production model (each model has its own independent TPM quota bucket!)
+        const altModel = GROQ_FAILOVER_MODELS.find((m) => m !== primaryModel);
+        if (altModel) {
+          try {
+            return await callOpenAICompatibleJson({
+              baseUrl: 'https://api.groq.com/openai/v1',
+              apiKey: settings.groqApiKey,
+              model: altModel,
+              prompt,
+              providerLabel: 'Groq',
+              jsonSchema,
+              maxTokens
+            });
+          } catch {
+            // Fall through to secondary provider or short wait retry
+          }
+        }
+        // 2. If user also saved a Gemini API key, seamlessly fail over to Gemini
+        if (settings.geminiApiKey) {
+          try {
+            return await callGeminiJson(prompt, settings, { geminiSchema, maxTokens });
+          } catch {
+            // Fall through
+          }
+        }
+        // 3. If Groq asked to wait <= 3.5 seconds, wait briefly and retry primary model once
+        if (err.retryAfterSec > 0 && err.retryAfterSec <= 3.5) {
+          await new Promise((r) => setTimeout(r, Math.ceil(err.retryAfterSec * 1000) + 250));
+          return callOpenAICompatibleJson({
+            baseUrl: 'https://api.groq.com/openai/v1',
+            apiKey: settings.groqApiKey,
+            model: primaryModel,
+            prompt,
+            providerLabel: 'Groq',
+            jsonSchema,
+            maxTokens
+          });
+        }
+      }
+      throw err;
+    }
   }
 
   if (settings.aiProvider === 'openai' && settings.openaiApiKey) {
@@ -1020,48 +1127,23 @@ async function handleAnalyzeGrammar(payload) {
   if (hasAI) {
     try {
       const jpRule = isJapanese
-        ? `\n7. "wordByWord": Break the Japanese sentence into morphological tokens (skip pure punctuation): word, reading (hiragana if kanji else ""), pos (1–2 chars in ${targetLang}: 名/動/助/副/形/接), meaning (very short in ${targetLang}).`
+        ? `\n- wordByWord: ordered Japanese tokens (skip punctuation): word, reading (hiragana if kanji else ""), pos (1–2 chars in ${targetLang}: 名/動/助/副/形/接), meaning (brief in ${targetLang}).`
         : '';
-      const jpExample = isJapanese
-        ? `,\n  "wordByWord": [{"word": "実は", "reading": "じつは", "pos": "副", "meaning": "其實"}]`
-        : '';
-      const prompt = `You are a sharp, warm native-level movie/video language coach (like Speak, Cake & Mirinae). Analyze this subtitle line so a learner grasps its nuance and can speak with it right away. NEVER write dry textbook formulas like "S + V + O".
+      const prompt = `Warm native video language coach. Analyze this subtitle in ${targetLang} (NO dry "S+V+O" formulas).
 Sentence: "${sentence}"
-Explanation language: ${targetLang}.
-ALL fields below are REQUIRED and MUST be filled with concrete, helpful content:
-1. "translation": Natural idiomatic translation in ${targetLang}.
-2. "tone": Short 4–12 char register & vibe label in ${targetLang} (e.g. "美式口語 · 坦白歉意").
-3. "level": Overall CEFR/JLPT/TOPIK/HSK level (e.g. "B1" or "N3").
-4. "spans": Partition the ENTIRE sentence into 2–4 contiguous substrings (1–2 for very short lines; keep exact spelling from Sentence). Include at least 1 "core" (main clause/verb backbone), plus "expr" (idiom/phrasal verb/expression) and/or "mod" (time/condition/modifier). Each span needs: text, type ("core"|"expr"|"mod"), label (2–4 chars in ${targetLang}), phrase (short saveable expression), meaning (concise meaning in ${targetLang}), detail (1 practical friendly sentence in ${targetLang}).
-5. "coreSummary": 1 short line showing bare core → plain meaning in ${targetLang}.
-6. "coachTip": 1–2 friendly sentences in ${targetLang} explaining WHY a native speaker says it this way (tone, subtext, and spoken contractions/linking like gonna/better/〜てた if any).
-7. "paraphrases": 2 natural alternative ways to say the SAME sentence in the original language, each with a 2–4 char "tag" (e.g. "更隨性", "較禮貌") and "text".
-8. "speakAlong": 2 fresh daily-life sentences reusing the key expression, with "orig" (original language) and "trans" (${targetLang}).${jpRule}
-
-Example JSON format (follow these exact key names):
-{
-  "translation": "老實說，在你提起之前我完全忘了。",
-  "tone": "美式口語 · 坦白歉意",
-  "level": "B1",
-  "coreSummary": "it slipped my mind → 這件事從我腦海溜走了（我一時忘了）",
-  "coachTip": "用 I'm not gonna lie 先展現坦誠，再用 it slipped my mind 柔和承認忘記，比直說 I forgot 更自然。",
-  "spans": [
-    {"text": "I'm not gonna lie,", "type": "expr", "label": "口語緩衝", "phrase": "not gonna lie", "meaning": "老實說", "detail": "輕鬆引出真心話的口語開場白。"},
-    {"text": "it totally slipped my mind", "type": "core", "label": "核心主幹", "phrase": "slip one's mind", "meaning": "一時忘記", "detail": "用 it 當主詞淡化沒放在心上的尷尬感。"}
-  ],
-  "paraphrases": [
-    {"tag": "更隨性", "text": "Honestly, I completely spaced out on that."},
-    {"tag": "較禮貌", "text": "To be honest, it escaped me until you mentioned it."}
-  ],
-  "speakAlong": [
-    {"orig": "Sorry, your birthday totally slipped my mind!", "trans": "抱歉，我一時完全忘了你的生日！"},
-    {"orig": "I'm glad you brought it up before the meeting.", "trans": "還好你在開會前先提起了這件事。"}
-  ]${jpExample}
-}
-Return ONLY valid JSON for the Sentence above.`;
+Fill ALL JSON fields concisely:
+- translation: natural translation in ${targetLang}
+- tone: 4–10 char vibe tag in ${targetLang} (e.g. 美式口語 · 坦白歉意)
+- level: CEFR/JLPT/TOPIK/HSK (e.g. B1 or N3)
+- spans: 2–3 exact contiguous substrings covering Sentence (1–2 if short), at least 1 type "core" (backbone), plus "expr" (idiom/phrase) or "mod" (modifier); each has text, type, label (2–4 chars), phrase (saveable), meaning, detail (1 short friendly sentence in ${targetLang})
+- coreSummary: bare core → plain meaning in ${targetLang}
+- coachTip: 1–2 friendly sentences on native nuance & spoken reductions (gonna/better/〜てた) in ${targetLang}
+- paraphrases: 2 natural rewrites in original language ({tag: "更隨性"/"較禮貌", text})
+- speakAlong: 2 daily-life examples reusing the key phrase ({orig, trans})${jpRule}`;
 
       const { jsonSchema, geminiSchema } = buildGrammarJsonSchemas(isJapanese);
-      const ai = await callAIJson(prompt, settings, { jsonSchema, geminiSchema, maxTokens: 1800 });
+      const tokenCap = isJapanese ? 1150 : 900;
+      const ai = await callAIJson(prompt, settings, { jsonSchema, geminiSchema, maxTokens: tokenCap });
       let normalized = normalizeGrammarPayload(ai, sentence, isJapanese);
 
       const isHollow = (res) =>
@@ -1070,9 +1152,9 @@ Return ONLY valid JSON for the Sentence above.`;
       if (isHollow(normalized)) {
         // Automatic 1-shot retry without constrained schema in case the provider ignored or stripped fields
         const retryAi = await callAIJson(
-          `${prompt}\nIMPORTANT: Do NOT return only "translation". You MUST fill "tone", "level", "coreSummary", "coachTip", "spans" (array of 2-3 items), "paraphrases" (array of 2 items), and "speakAlong" (array of 2 items).`,
+          `${prompt}\nReturn strict JSON with keys: translation, tone, level, coreSummary, coachTip, spans, paraphrases, speakAlong${isJapanese ? ', wordByWord' : ''}. Every array must be non-empty.`,
           settings,
-          { maxTokens: 1800 }
+          { maxTokens: tokenCap }
         ).catch(() => null);
         const retryNorm = normalizeGrammarPayload(retryAi, sentence, isJapanese);
         if (retryNorm && !isHollow(retryNorm)) {
