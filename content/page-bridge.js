@@ -26,6 +26,7 @@
   const capturedTimedTextVideos = new Set();
   const autoActivatedYtVideos = new Set();
   const lastYtPotByVideo = new Map();
+  const cachedPayloadByYtVideo = new Map(); // videoId -> { url, label, sourceType, text }
 
   window.addEventListener(EVENT_READY, (ev) => {
     try {
@@ -126,11 +127,24 @@
   function handleCapturedPayload(url, text, sourceType) {
     if (!text || !looksLikeSubtitleText(text)) return;
     recordYouTubePotFromUrl(url);
+    let ytVideoId = '';
     try {
       if (String(url || '').includes('/api/timedtext')) {
         const u = new URL(url, window.location.href);
-        const vid = u.searchParams.get('v') || '';
-        if (vid) capturedTimedTextVideos.add(vid);
+        ytVideoId = u.searchParams.get('v') || '';
+        if (ytVideoId) {
+          capturedTimedTextVideos.add(ytVideoId);
+          cachedPayloadByYtVideo.set(ytVideoId, {
+            url: String(url || ''),
+            label: guessLabelFromUrl(url),
+            sourceType,
+            text
+          });
+          if (cachedPayloadByYtVideo.size > 15) {
+            const oldest = cachedPayloadByYtVideo.keys().next().value;
+            cachedPayloadByYtVideo.delete(oldest);
+          }
+        }
       }
     } catch {
       // Ignore
@@ -143,6 +157,7 @@
     emit({
       kind: 'SUBTITLE_PAYLOAD',
       sourceType,
+      videoId: ytVideoId,
       url: String(url || ''),
       label: guessLabelFromUrl(url),
       text
@@ -490,22 +505,75 @@
   }
 
   if (IS_YOUTUBE) {
-    window.addEventListener('yt-navigate-finish', () => {
+    let lastNavigatedYtVid = getCurrentYouTubeVideoId();
+    let lastObservedHref = window.location.href;
+
+    const onYouTubeVideoSwitched = (reason) => {
+      const nextVid = getCurrentYouTubeVideoId();
+      if (nextVid === lastNavigatedYtVid && reason !== 'force') {
+        if (nextVid && !capturedTimedTextVideos.has(nextVid)) {
+          scanYouTubePlayerResponse();
+          if (cueTapReadyPrefs.enabled) scheduleYouTubeCaptionActivation();
+        }
+        return;
+      }
+
+      lastNavigatedYtVid = nextVid;
       lastYtVideoId = '';
       buffer.length = 0;
-      if (seenUrls.size > 500) seenUrls.clear();
-      if (seenPerfUrls.size > 500) seenPerfUrls.clear();
-      emit({ kind: 'VIDEO_NAVIGATED', url: window.location.href });
-      setTimeout(scanYouTubePlayerResponse, 450);
-      setTimeout(scanYouTubePlayerResponse, 1600);
+      seenUrls.clear();
+      seenPerfUrls.clear();
+      if (nextVid) {
+        autoActivatedYtVideos.delete(nextVid);
+        autoActivatedYtVideos.delete(`reload:${nextVid}`);
+      }
+
+      emit({ kind: 'VIDEO_NAVIGATED', videoId: nextVid, url: window.location.href });
+
+      if (nextVid && cachedPayloadByYtVideo.has(nextVid)) {
+        const cached = cachedPayloadByYtVideo.get(nextVid);
+        emit({
+          kind: 'SUBTITLE_PAYLOAD',
+          sourceType: cached.sourceType || 'cache',
+          videoId: nextVid,
+          url: cached.url,
+          label: cached.label,
+          text: cached.text
+        });
+      } else if (nextVid) {
+        capturedTimedTextVideos.delete(nextVid);
+      }
+
+      setTimeout(scanYouTubePlayerResponse, 400);
+      setTimeout(scanYouTubePlayerResponse, 1500);
       if (cueTapReadyPrefs.enabled) {
         scheduleYouTubeCaptionActivation();
       }
+    };
+
+    window.addEventListener('yt-navigate-start', () => {
+      // Clear stale dedupe state BEFORE YouTube begins fetching the next video's timedtext
+      seenUrls.clear();
+      seenPerfUrls.clear();
     });
+    window.addEventListener('yt-navigate-finish', () => onYouTubeVideoSwitched('finish'));
+    window.addEventListener('yt-page-data-updated', () => onYouTubeVideoSwitched('page-data'));
+    window.addEventListener('popstate', () => onYouTubeVideoSwitched('popstate'));
     window.addEventListener('DOMContentLoaded', () => {
       setTimeout(scanYouTubePlayerResponse, 400);
       setTimeout(scanYouTubePlayerResponse, 1600);
     });
+
+    // Catch YouTube Shorts swipes, playlist auto-advance & miniplayer transitions that bypass yt-navigate-finish
+    setInterval(() => {
+      if (document.hidden) return;
+      const href = window.location.href;
+      const vid = getCurrentYouTubeVideoId();
+      if (href !== lastObservedHref || (vid && vid !== lastNavigatedYtVid)) {
+        lastObservedHref = href;
+        onYouTubeVideoSwitched('poll');
+      }
+    }, 650);
   }
 
   // 5. PerformanceObserver fallback for Web-Worker / buffered streaming subtitle URLs (YouTube, Disney+, Max, Prime)

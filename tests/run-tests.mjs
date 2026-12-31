@@ -858,7 +858,26 @@ assert.ok(
   'Overlay getCurrentOriginalText must follow exact cue [start, end] timing with zero lingering hangover'
 );
 
-console.log('✅ All 28 CueTap v1.6.7 store-release verification suites passed!');
+// 29. v1.6.8 YouTube SPA video-switching race protection, per-video payload cache & videoId-aware switching
+const pageBridgeCode29 = fs.readFileSync(path.join(ROOT, 'content/page-bridge.js'), 'utf8');
+const overlayCode29 = fs.readFileSync(path.join(ROOT, 'content/overlay.js'), 'utf8');
+assert.ok(
+  pageBridgeCode29.includes('cachedPayloadByYtVideo') &&
+    pageBridgeCode29.includes('onYouTubeVideoSwitched') &&
+    pageBridgeCode29.includes("window.addEventListener('yt-navigate-start'") &&
+    pageBridgeCode29.includes("window.addEventListener('yt-page-data-updated'") &&
+    pageBridgeCode29.includes('capturedTimedTextVideos.delete(nextVid)'),
+  'page-bridge.js must track YouTube SPA transitions across start/finish/page-data/poll, cache payloads per videoId, and clear stale guards on switch'
+);
+assert.ok(
+  overlayCode29.includes('function extractYouTubeVideoIdFromUrl(rawUrl)') &&
+    overlayCode29.includes('forceActivate = false') &&
+    overlayCode29.includes('if (nextVid && nextVid === currentYoutubeVideoId && tracksMap.size > 0)') &&
+    overlayCode29.includes('if (pageYtVid && payloadYtVid !== pageYtVid) return;'),
+  'overlay.js must guard VIDEO_NAVIGATED against wiping early-arrived tracks, drop stale payloads, and force-activate fresh YouTube tracks'
+);
+
+console.log('✅ All 29 CueTap v1.6.8 store-release verification suites passed!');
 
 
 

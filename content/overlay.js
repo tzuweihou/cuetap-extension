@@ -734,9 +734,26 @@
     }
     if (ui?.transLine) ui.transLine.textContent = '';
     ui?.hideGlossTip?.();
+    if (transcriptSyncTimer) {
+      clearTimeout(transcriptSyncTimer);
+      transcriptSyncTimer = null;
+    }
+    sendRuntimeMessage({
+      type: 'UPDATE_TRANSCRIPT',
+      payload: {
+        videoTitle: document.title || '',
+        videoUrl: window.location.href,
+        source: '',
+        trackLabel: '',
+        cues: [],
+        activeIndex: -1,
+        offsetSec: 0,
+        syncRate: 1
+      }
+    });
   }
 
-  function registerTrack({ id, label, source, lang = '', cues }) {
+  function registerTrack({ id, label, source, lang = '', cues, forceActivate = false }) {
     if (!Array.isArray(cues) || !cues.length) return;
     const cleanId = id || `${source}-${tracksMap.size + 1}`;
     const existing = tracksMap.get(cleanId);
@@ -749,10 +766,11 @@
     };
     tracksMap.set(cleanId, track);
 
-    // Prefer manual uploaded > newly loaded rich tracks over tiny tracks
+    // Prefer manual uploaded > explicitly forced track (e.g. fresh YouTube video/CC switch) > richer track
     if (
       !activeTrackId ||
       source === 'upload' ||
+      (forceActivate && activeTrackId !== 'upload') ||
       (!existing && cues.length > (getActiveCues().length || 0) && activeTrackId !== 'upload')
     ) {
       activeTrackId = cleanId;
@@ -852,7 +870,7 @@
     }
   }
 
-  function registerSegmentedOrFullTrack(url, label, source, cues) {
+  function registerSegmentedOrFullTrack(url, label, source, cues, forceActivate = false) {
     const id = getSegmentGroupId(url, label);
     const existing = tracksMap.get(id);
     if (existing && id.startsWith('seg:')) {
@@ -862,11 +880,25 @@
         label: existing.label || label,
         source,
         lang: existing.lang,
-        cues: merged
+        cues: merged,
+        forceActivate
       });
       return;
     }
-    registerTrack({ id, label, source, cues });
+    registerTrack({ id, label, source, cues, forceActivate });
+  }
+
+  function extractYouTubeVideoIdFromUrl(rawUrl) {
+    try {
+      if (!rawUrl) return '';
+      const u = new URL(rawUrl, window.location.href);
+      const v = u.searchParams.get('v');
+      if (v) return v;
+      if (u.pathname.startsWith('/shorts/')) return u.pathname.split('/')[2] || '';
+    } catch {
+      // Ignore
+    }
+    return '';
   }
 
   // Layer 1: Receive MAIN-world intercepted tracks & YouTube caption lists
@@ -881,11 +913,20 @@
     if (!msg || !msg.kind) return;
 
     if (msg.kind === 'VIDEO_NAVIGATED') {
-      currentYoutubeVideoId = '';
+      const nextVid = msg.videoId || extractYouTubeVideoIdFromUrl(msg.url || window.location.href);
+      // Do NOT wipe tracks if SUBTITLE_PAYLOAD for this exact new videoId already arrived before yt-navigate-finish!
+      if (nextVid && nextVid === currentYoutubeVideoId && tracksMap.size > 0) {
+        if (!activeVideo || !activeVideo.isConnected) {
+          activeVideo = null;
+          scanForVideos();
+        }
+        return;
+      }
       resetTracksForNavigation();
+      currentYoutubeVideoId = nextVid || '';
       activeVideo = null;
       setTimeout(() => {
-        restoreSavedVideoSync();
+        restoreSavedVideoSync(nextVid || '');
         scanForVideos();
       }, 200);
       setTimeout(() => {
@@ -898,9 +939,27 @@
     }
 
     if (msg.kind === 'SUBTITLE_PAYLOAD' && msg.text) {
+      const isYtTimedText = String(msg.url || '').includes('/api/timedtext');
+      const payloadYtVid = msg.videoId || (isYtTimedText ? extractYouTubeVideoIdFromUrl(msg.url) : '');
+      if (payloadYtVid) {
+        const pageYtVid = extractYouTubeVideoIdFromUrl(window.location.href);
+        // Drop late-arriving subtitle response from a previous YouTube video
+        if (pageYtVid && payloadYtVid !== pageYtVid) return;
+        if (payloadYtVid !== currentYoutubeVideoId) {
+          resetTracksForNavigation();
+          currentYoutubeVideoId = payloadYtVid;
+          restoreSavedVideoSync(payloadYtVid);
+        }
+      }
       const cues = Parser.parseSubtitles(msg.text, msg.url);
       if (cues.length) {
-        registerSegmentedOrFullTrack(msg.url, msg.label || '字幕', msg.sourceType || 'network', cues);
+        registerSegmentedOrFullTrack(
+          msg.url,
+          msg.label || '字幕',
+          msg.sourceType || 'network',
+          cues,
+          Boolean(payloadYtVid)
+        );
       }
       return;
     }
