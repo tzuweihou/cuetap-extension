@@ -2162,6 +2162,7 @@
       }
       .lg-gr-dot.amber { background: #fbbf24; box-shadow: 0 0 0 3px rgba(251, 191, 36, 0.18); }
       .lg-gr-dot.blue { background: #60a5fa; box-shadow: 0 0 0 3px rgba(96, 165, 250, 0.18); }
+      .lg-gr-dot.emerald { background: #34d399; box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.18); }
       .lg-expr-card {
         background: rgba(255, 255, 255, 0.065);
         border: 1px solid rgba(253, 230, 138, 0.2);
@@ -2268,6 +2269,83 @@
         font-size: 12px;
         color: rgba(226, 232, 240, 0.88);
         line-height: 1.48;
+      }
+      .lg-jp-wbw-section {
+        margin-top: 12px;
+        padding-top: 10px;
+        border-top: 1px solid rgba(255, 255, 255, 0.1);
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+      }
+      .lg-jp-wbw-flow {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .lg-jp-token {
+        appearance: none;
+        display: inline-flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 2px;
+        padding: 6px 9px;
+        border-radius: 10px;
+        border: 1px solid rgba(110, 231, 183, 0.24);
+        background: rgba(255, 255, 255, 0.065);
+        color: #ffffff;
+        text-align: left;
+        cursor: pointer;
+        transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease;
+      }
+      .lg-jp-token:hover {
+        transform: translateY(-1px);
+        background: rgba(52, 211, 153, 0.16);
+        border-color: rgba(110, 231, 183, 0.5);
+      }
+      .lg-jp-token.is-particle {
+        border-color: rgba(196, 181, 253, 0.28);
+        background: rgba(139, 92, 246, 0.12);
+      }
+      .lg-jp-token.is-particle:hover {
+        background: rgba(139, 92, 246, 0.24);
+        border-color: rgba(196, 181, 253, 0.55);
+      }
+      .lg-jp-token-reading {
+        font-size: 9.5px;
+        line-height: 1.1;
+        color: #93c5fd;
+        font-weight: 500;
+      }
+      .lg-jp-token-word {
+        font-size: 13.5px;
+        font-weight: 700;
+        line-height: 1.25;
+        color: #ffffff;
+      }
+      .lg-jp-token-meta {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        flex-wrap: wrap;
+        margin-top: 1px;
+      }
+      .lg-jp-token-pos {
+        font-size: 9.5px;
+        font-weight: 700;
+        padding: 1px 5px;
+        border-radius: 999px;
+        background: rgba(52, 211, 153, 0.2);
+        color: #a7f3d0;
+      }
+      .lg-jp-token.is-particle .lg-jp-token-pos {
+        background: rgba(167, 139, 250, 0.24);
+        color: #ddd6fe;
+      }
+      .lg-jp-token-meaning {
+        font-size: 11px;
+        color: rgba(226, 232, 240, 0.86);
+        line-height: 1.25;
       }
       .lg-gr-free-card {
         margin-top: 8px;
@@ -4439,6 +4517,37 @@
       ui.popover.appendChild(grid);
     }
 
+    const jpTokens =
+      g.isJapanese && Array.isArray(g.wordByWord) ? g.wordByWord.filter((w) => w && w.word) : [];
+    if (jpTokens.length) {
+      const wbwSection = createEl('div', 'lg-jp-wbw-section');
+      const wbwHead = createEl('div', 'lg-gr-col-title');
+      wbwHead.append(createEl('span', 'lg-gr-dot emerald'), document.createTextNode('日文逐詞拆解 · 點擊發音'));
+      wbwSection.appendChild(wbwHead);
+
+      const flow = createEl('div', 'lg-jp-wbw-flow');
+      for (const tok of jpTokens) {
+        const isParticle = /助詞|particle|格助|副助|終助/i.test(tok.pos || '');
+        const chip = createEl('button', `lg-jp-token${isParticle ? ' is-particle' : ''}`);
+        chip.type = 'button';
+        chip.title = '點擊朗讀此詞';
+        if (tok.reading && tok.reading !== tok.word) {
+          chip.appendChild(createEl('span', 'lg-jp-token-reading', tok.reading));
+        }
+        chip.appendChild(createEl('span', 'lg-jp-token-word', tok.word));
+        if (tok.pos || tok.meaning) {
+          const meta = createEl('span', 'lg-jp-token-meta');
+          if (tok.pos) meta.appendChild(createEl('span', 'lg-jp-token-pos', tok.pos));
+          if (tok.meaning) meta.appendChild(createEl('span', 'lg-jp-token-meaning', tok.meaning));
+          chip.appendChild(meta);
+        }
+        chip.addEventListener('click', () => speakText(tok.word, 'ja', 0.88));
+        flow.appendChild(chip);
+      }
+      wbwSection.appendChild(flow);
+      ui.popover.appendChild(wbwSection);
+    }
+
     if (!g.aiPowered && g.freeHint) {
       ui.popover.appendChild(createEl('div', 'lg-gr-free-card', g.freeHint));
     }
@@ -4455,7 +4564,8 @@
     ui.popover.classList.add('is-grammar');
     ui.container.classList.add('pinned-bar');
 
-    const cacheKey = `${settings.aiProvider || 'free'}|${settings.targetLang || 'zh-TW'}|${sentence}`;
+    const langHint = getGrammarLangHint();
+    const cacheKey = `${settings.aiProvider || 'free'}|${langHint}|${settings.targetLang || 'zh-TW'}|${sentence}`;
     const cached = grammarCache.get(cacheKey);
     if (cached) {
       renderGrammarCardContent(sentence, cached);
@@ -4469,7 +4579,7 @@
 
     const resp = await sendRuntimeMessage({
       type: 'ANALYZE_GRAMMAR',
-      payload: { sentence }
+      payload: { sentence, sourceLang: langHint }
     });
 
     if (!resp?.ok || !resp.result || resp.result.error) {

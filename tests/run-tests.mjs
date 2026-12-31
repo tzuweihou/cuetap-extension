@@ -886,30 +886,43 @@ assert.ok(
   'Web Fullscreen must expand YouTube .html5-video-container and any zero-height video wrappers to prevent black screen'
 );
 
-// 31. v1.7.0 Redesigned Grammar Card (chunks + key expressions w/ 1-click save + core grammar formulas + 0.75x audio + wide 2-column frosted UI)
+// 31. v1.7.0–v1.7.1 Redesigned Grammar Card (chunks + key expressions w/ 1-click save + core grammar formulas + 0.75x audio + wide 2-column frosted UI + Japanese-only wordByWord)
 const swCode31 = fs.readFileSync(path.join(ROOT, 'background/service-worker.js'), 'utf8');
 const overlayCode31 = fs.readFileSync(path.join(ROOT, 'content/overlay.js'), 'utf8');
 assert.ok(
-  swCode31.includes('async function handleAnalyzeGrammar') &&
+  swCode31.includes('function isJapaneseSentence(') &&
+    swCode31.includes('async function handleAnalyzeGrammar') &&
     swCode31.includes('chunks') &&
     swCode31.includes('expressions') &&
     swCode31.includes('structures') &&
-    !swCode31.includes('wordByWord'),
-  'service-worker.js handleAnalyzeGrammar must emit chunks/expressions/structures and remove redundant wordByWord'
+    swCode31.includes('isJapanese && Array.isArray(ai.wordByWord)'),
+  'service-worker.js handleAnalyzeGrammar must emit chunks/expressions/structures and restrict wordByWord to Japanese sentences'
 );
 assert.ok(
   overlayCode31.includes('.lg-popover.is-grammar') &&
     overlayCode31.includes('.lg-chunk-card') &&
     overlayCode31.includes('.lg-expr-save') &&
     overlayCode31.includes('.lg-rule-card') &&
+    overlayCode31.includes('.lg-jp-token') &&
+    overlayCode31.includes('g.isJapanese && Array.isArray(g.wordByWord)') &&
     overlayCode31.includes('const grammarCache = new Map()') &&
     overlayCode31.includes("'0.75x'") &&
-    overlayCode31.includes("ui.popover.classList.remove('hidden', 'is-grammar')") &&
-    !overlayCode31.includes('wordByWord'),
-  'overlay.js must implement wide 2-column frosted Grammar Card, clickable chunks, 1-click expression save, core grammar formulas, 0.75x slow speech, grammarCache, and clean popover width reset'
+    overlayCode31.includes("ui.popover.classList.remove('hidden', 'is-grammar')"),
+  'overlay.js must implement wide 2-column frosted Grammar Card, clickable chunks, 1-click expression save, core grammar formulas, Japanese-only wordByWord chips, 0.75x slow speech, grammarCache, and clean popover width reset'
 );
 
-console.log('✅ All 31 CueTap v1.7.0 store-release verification suites passed!');
+// 32. v1.7.1 Behavioral check for isJapaneseSentence detection (kana, ja+kanji vs English/Korean/Chinese)
+const isJaMatch = swCode31.match(/function isJapaneseSentence[\s\S]*?\n\}/);
+assert.ok(isJaMatch, 'isJapaneseSentence helper must exist in service-worker.js');
+const isJapaneseSentenceFn = new Function(`return (${isJaMatch[0]});`)();
+assert.equal(isJapaneseSentenceFn('これはペンです。', 'auto'), true, 'Hiragana/Katakana sentence must be detected as Japanese');
+assert.equal(isJapaneseSentenceFn('本当ですか？', 'auto'), true, 'Mixed kanji+kana sentence must be detected as Japanese');
+assert.equal(isJapaneseSentenceFn('大丈夫', 'ja'), true, 'Kanji-only phrase with sourceLang=ja must be detected as Japanese');
+assert.equal(isJapaneseSentenceFn('大丈夫', 'zh-TW'), false, 'Chinese kanji phrase without ja sourceLang must not be Japanese');
+assert.equal(isJapaneseSentenceFn('I had no idea you were coming.', 'en'), false, 'English sentence must not trigger Japanese wordByWord');
+assert.equal(isJapaneseSentenceFn('정말 감사합니다.', 'ko'), false, 'Korean sentence must not trigger Japanese wordByWord');
+
+console.log('✅ All 32 CueTap v1.7.1 store-release verification suites passed!');
 
 
 

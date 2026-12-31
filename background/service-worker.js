@@ -699,33 +699,49 @@ Return strict JSON:
   return result;
 }
 
+function isJapaneseSentence(sentence, sourceLang = '') {
+  const s = String(sentence || '');
+  if (/[\u3040-\u309F\u30A0-\u30FF]/.test(s)) return true;
+  if (/^ja(?:-|$)/i.test(String(sourceLang || '').trim()) && /[\u4E00-\u9FFF]/.test(s)) return true;
+  return false;
+}
+
 async function handleAnalyzeGrammar(payload) {
   const settings = await getSettings();
   const sentence = String(payload.sentence || '').trim();
   const targetLang = settings.targetLang || 'zh-TW';
+  const effectiveSourceLang =
+    payload.sourceLang && payload.sourceLang !== 'auto' ? payload.sourceLang : settings.sourceLang || 'auto';
   if (!sentence) return { error: 'Empty sentence' };
 
+  const isJapanese = isJapaneseSentence(sentence, effectiveSourceLang);
   const hasAI = hasAiConfigured(settings);
 
   if (hasAI) {
     try {
+      const jpRule = isJapanese
+        ? `\n4. "wordByWord": Because this is a Japanese sentence without word spaces, break it into morphological tokens in order (skip pure punctuation). Each token has "word" (exact surface form), "reading" (hiragana reading if it contains kanji, else ""), "pos" (short POS tag in ${targetLang}, e.g. 名詞/動詞/助詞/形容詞/副詞), and "meaning" (very short meaning or particle function in ${targetLang}).`
+        : '';
+      const jpSchema = isJapanese
+        ? `,\n  "wordByWord": [{"word": "surface token", "reading": "hiragana if kanji else empty", "pos": "詞性", "meaning": "concise meaning"}]`
+        : '';
       const prompt = `You are a concise, practical movie/video language coach. Analyze this subtitle line for a learner.
 Sentence: "${sentence}"
 Explanation language: ${targetLang}.
 Rules:
 1. "chunks": Split the sentence into 2–4 contiguous meaning/clause chunks (NEVER word-by-word!). Each chunk has "text" (exact substring), "role" (one of "core", "clause", "phrase", "modifier"), "roleLabel" (2–4 chars in ${targetLang}, e.g. 主幹/條件/片語/修飾), and "gloss" (very short literal meaning in ${targetLang}).
 2. "expressions": Extract 0–3 high-value idioms, phrasal verbs, collocations, or spoken expressions worth memorizing. NEVER include basic stop words (e.g. "the", "is", "and", "you"). Return [] if none.
-3. "structures": Extract 1–2 most useful reusable grammar patterns/formulas with plain, jargon-free 1-sentence explanations.
+3. "structures": Extract 1–2 most useful reusable grammar patterns/formulas with plain, jargon-free 1-sentence explanations.${jpRule}
 Return strict JSON only:
 {
   "translation": "natural idiomatic translation in ${targetLang}",
   "level": "overall CEFR/JLPT/TOPIK/HSK level e.g. B1 or N3",
   "chunks": [{"text": "chunk substring", "role": "core", "roleLabel": "主幹", "gloss": "short meaning"}],
   "expressions": [{"phrase": "reusable phrase/idiom", "meaning": "concise meaning in ${targetLang}", "note": "optional 1 short usage tip in ${targetLang}"}],
-  "structures": [{"pattern": "reusable formula", "level": "CEFR/JLPT/TOPIK/HSK", "title": "short plain name in ${targetLang}", "explanation": "1 concise sentence in ${targetLang}"}]
+  "structures": [{"pattern": "reusable formula", "level": "CEFR/JLPT/TOPIK/HSK", "title": "short plain name in ${targetLang}", "explanation": "1 concise sentence in ${targetLang}"}]${jpSchema}
 }`;
       const ai = await callAIJson(prompt, settings);
-      if (ai && (ai.translation || ai.chunks || ai.expressions || ai.structures)) {
+      if (ai && (ai.translation || ai.chunks || ai.expressions || ai.structures || ai.wordByWord)) {
         const validRoles = new Set(['core', 'clause', 'phrase', 'modifier']);
         const chunks = Array.isArray(ai.chunks)
           ? ai.chunks
@@ -759,13 +775,31 @@ Return strict JSON only:
                 explanation: String(s.explanation || '').trim()
               }))
           : [];
+        const wordByWord =
+          isJapanese && Array.isArray(ai.wordByWord)
+            ? ai.wordByWord
+                .filter((w) => w && String(w.word || '').trim())
+                .slice(0, 24)
+                .map((w) => {
+                  const word = String(w.word).trim();
+                  const reading = String(w.reading || '').trim().slice(0, 24);
+                  return {
+                    word,
+                    reading: reading && reading !== word ? reading : '',
+                    pos: String(w.pos || '').trim().slice(0, 12),
+                    meaning: String(w.meaning || '').trim().slice(0, 32)
+                  };
+                })
+            : [];
         return {
           aiPowered: true,
+          isJapanese,
           translation: String(ai.translation || '').trim(),
           level: String(ai.level || '').trim(),
           chunks,
           expressions,
-          structures
+          structures,
+          wordByWord
         };
       }
     } catch (err) {
@@ -777,16 +811,18 @@ Return strict JSON only:
   }
 
   // Fallback without AI key: provide natural translation + helpful prompt
-  const trans = await googleTranslateSingle(sentence, targetLang, settings.sourceLang).catch(() => ({
+  const trans = await googleTranslateSingle(sentence, targetLang, effectiveSourceLang).catch(() => ({
     translated: ''
   }));
   return {
     aiPowered: false,
+    isJapanese,
     translation: trans.translated || '',
     level: '',
     chunks: [],
     expressions: [],
     structures: [],
+    wordByWord: [],
     freeHint: '目前為免費翻譯模式。於側欄「AI 設定」填入免費 Groq 或 Gemini API Key，即可解鎖彩色意群切分、必學道地片語收卡與核心句型公式。'
   };
 }
