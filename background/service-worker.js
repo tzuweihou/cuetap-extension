@@ -720,59 +720,75 @@ async function handleAnalyzeGrammar(payload) {
   if (hasAI) {
     try {
       const jpRule = isJapanese
-        ? `\n4. "wordByWord": Because this is a Japanese sentence without word spaces, break it into morphological tokens in order (skip pure punctuation). Each token has "word" (exact surface form), "reading" (hiragana reading if it contains kanji, else ""), "pos" (short POS tag in ${targetLang}, e.g. 名詞/動詞/助詞/形容詞/副詞), and "meaning" (very short meaning or particle function in ${targetLang}).`
+        ? `\n7. "wordByWord": Because this is a Japanese sentence without word spaces, break it into morphological tokens in order (skip pure punctuation). Each token has "word" (exact surface form), "reading" (hiragana reading if it contains kanji, else ""), "pos" (1–2 char POS in ${targetLang}, e.g. 名/動/助/副/形/接), and "meaning" (very short meaning or particle function in ${targetLang}).`
         : '';
       const jpSchema = isJapanese
-        ? `,\n  "wordByWord": [{"word": "surface token", "reading": "hiragana if kanji else empty", "pos": "詞性", "meaning": "concise meaning"}]`
+        ? `,\n  "wordByWord": [{"word": "surface token", "reading": "hiragana if kanji else empty", "pos": "動", "meaning": "concise meaning"}]`
         : '';
-      const prompt = `You are a concise, practical movie/video language coach. Analyze this subtitle line for a learner.
+      const prompt = `You are a sharp, warm native-level movie/video language coach (like Speak, Cake & Mirinae). Analyze this subtitle line so a learner truly grasps its feel and can speak with it right away. NEVER write dry textbook formulas like "S + V + O".
 Sentence: "${sentence}"
 Explanation language: ${targetLang}.
 Rules:
-1. "chunks": Split the sentence into 2–4 contiguous meaning/clause chunks (NEVER word-by-word!). Each chunk has "text" (exact substring), "role" (one of "core", "clause", "phrase", "modifier"), "roleLabel" (2–4 chars in ${targetLang}, e.g. 主幹/條件/片語/修飾), and "gloss" (very short literal meaning in ${targetLang}).
-2. "expressions": Extract 0–3 high-value idioms, phrasal verbs, collocations, or spoken expressions worth memorizing. NEVER include basic stop words (e.g. "the", "is", "and", "you"). Return [] if none.
-3. "structures": Extract 1–2 most useful reusable grammar patterns/formulas with plain, jargon-free 1-sentence explanations.${jpRule}
+1. "tone": Short 4–12 char register & vibe label in ${targetLang} (e.g. "美式口語 · 坦白歉意", "日常口語 · 委婉試探").
+2. "spans": Partition the ENTIRE sentence from start to finish into 1–4 contiguous substrings (keep exact spelling & punctuation from the sentence). Mark the main clause/verb backbone as type "core" (at least 1 "core" span), idioms/phrasal verbs/expressions as "expr", and time/condition/modifiers as "mod". For each span give: "text" (exact substring), "type" ("core"|"expr"|"mod"), "label" (2–4 chars in ${targetLang}, e.g. 核心主幹/道地片語/時間補充/口語緩衝), "phrase" (short reusable expression worth saving as flashcard), "meaning" (concise meaning in ${targetLang}), "detail" (1 practical, friendly sentence in ${targetLang}).
+3. "coreSummary": 1 short line showing the bare core skeleton → plain meaning in ${targetLang} (e.g. "it slipped my mind → 我一時忘了").
+4. "coachTip": 1–2 friendly sentences in ${targetLang} explaining WHY a native speaker phrases it this way (subtext, tone, and naturally mention any spoken contraction/linking like gonna/wanna/〜てた if present).
+5. "paraphrases": 1–2 natural alternative ways to say the SAME sentence in the original language, each with a 2–4 char "tag" in ${targetLang} (e.g. "更隨性", "較禮貌") and "text".
+6. "speakAlong": 1–2 fresh, practical daily-life sentences reusing the key expression, with "orig" (original language) and "trans" (${targetLang}).${jpRule}
 Return strict JSON only:
 {
   "translation": "natural idiomatic translation in ${targetLang}",
-  "level": "overall CEFR/JLPT/TOPIK/HSK level e.g. B1 or N3",
-  "chunks": [{"text": "chunk substring", "role": "core", "roleLabel": "主幹", "gloss": "short meaning"}],
-  "expressions": [{"phrase": "reusable phrase/idiom", "meaning": "concise meaning in ${targetLang}", "note": "optional 1 short usage tip in ${targetLang}"}],
-  "structures": [{"pattern": "reusable formula", "level": "CEFR/JLPT/TOPIK/HSK", "title": "short plain name in ${targetLang}", "explanation": "1 concise sentence in ${targetLang}"}]${jpSchema}
+  "tone": "美式口語 · 語氣",
+  "level": "CEFR/JLPT/TOPIK/HSK e.g. B1 or N3",
+  "coreSummary": "bare core → plain meaning in ${targetLang}",
+  "coachTip": "1–2 natural sentences of native nuance in ${targetLang}",
+  "spans": [{"text": "exact substring", "type": "core", "label": "核心主幹", "phrase": "reusable phrase", "meaning": "concise meaning", "detail": "1 concise practical sentence"}],
+  "paraphrases": [{"tag": "更隨性", "text": "alternative sentence in original language"}],
+  "speakAlong": [{"orig": "daily example sentence", "trans": "translation in ${targetLang}"}]${jpSchema}
 }`;
       const ai = await callAIJson(prompt, settings);
-      if (ai && (ai.translation || ai.chunks || ai.expressions || ai.structures || ai.wordByWord)) {
-        const validRoles = new Set(['core', 'clause', 'phrase', 'modifier']);
-        const chunks = Array.isArray(ai.chunks)
-          ? ai.chunks
-              .filter((c) => c && String(c.text || '').trim())
+      if (ai && (ai.translation || ai.spans || ai.coachTip || ai.wordByWord)) {
+        const validTypes = new Set(['core', 'expr', 'mod']);
+        const spans = Array.isArray(ai.spans)
+          ? ai.spans
+              .filter((s) => s && String(s.text || '').trim())
               .slice(0, 5)
-              .map((c) => ({
-                text: String(c.text).trim(),
-                role: validRoles.has(String(c.role || '').toLowerCase()) ? String(c.role).toLowerCase() : 'core',
-                roleLabel: String(c.roleLabel || '').trim().slice(0, 12),
-                gloss: String(c.gloss || '').trim().slice(0, 48)
-              }))
+              .map((s) => {
+                const rawType = String(s.type || '').toLowerCase();
+                const type = validTypes.has(rawType)
+                  ? rawType
+                  : rawType === 'phrase'
+                    ? 'expr'
+                    : rawType === 'clause' || rawType === 'modifier'
+                      ? 'mod'
+                      : 'core';
+                const text = String(s.text).trim();
+                return {
+                  text,
+                  type,
+                  label: String(s.label || '').trim().slice(0, 12) || (type === 'core' ? '核心主幹' : type === 'expr' ? '道地片語' : '語境補充'),
+                  phrase: String(s.phrase || text).trim().slice(0, 60),
+                  meaning: String(s.meaning || '').trim().slice(0, 60),
+                  detail: String(s.detail || '').trim().slice(0, 160)
+                };
+              })
           : [];
-        const expressions = Array.isArray(ai.expressions)
-          ? ai.expressions
-              .filter((e) => e && String(e.phrase || '').trim() && String(e.meaning || '').trim())
-              .slice(0, 3)
-              .map((e) => ({
-                phrase: String(e.phrase).trim(),
-                meaning: String(e.meaning).trim(),
-                note: String(e.note || '').trim()
-              }))
-          : [];
-        const structures = Array.isArray(ai.structures)
-          ? ai.structures
-              .filter((s) => s && (s.pattern || s.title || s.explanation))
+        const paraphrases = Array.isArray(ai.paraphrases)
+          ? ai.paraphrases
+              .filter((p) => p && String(p.text || '').trim())
               .slice(0, 2)
-              .map((s) => ({
-                pattern: String(s.pattern || '').trim(),
-                level: String(s.level || '').trim(),
-                title: String(s.title || '').trim(),
-                explanation: String(s.explanation || '').trim()
+              .map((p) => ({
+                tag: String(p.tag || '換句說').trim().slice(0, 10),
+                text: String(p.text).trim().slice(0, 160)
+              }))
+          : [];
+        const speakAlong = Array.isArray(ai.speakAlong)
+          ? ai.speakAlong
+              .filter((ex) => ex && String(ex.orig || '').trim())
+              .slice(0, 2)
+              .map((ex) => ({
+                orig: String(ex.orig).trim().slice(0, 160),
+                trans: String(ex.trans || '').trim().slice(0, 160)
               }))
           : [];
         const wordByWord =
@@ -786,7 +802,7 @@ Return strict JSON only:
                   return {
                     word,
                     reading: reading && reading !== word ? reading : '',
-                    pos: String(w.pos || '').trim().slice(0, 12),
+                    pos: String(w.pos || '').trim().slice(0, 10),
                     meaning: String(w.meaning || '').trim().slice(0, 32)
                   };
                 })
@@ -795,10 +811,13 @@ Return strict JSON only:
           aiPowered: true,
           isJapanese,
           translation: String(ai.translation || '').trim(),
-          level: String(ai.level || '').trim(),
-          chunks,
-          expressions,
-          structures,
+          tone: String(ai.tone || '').trim().slice(0, 24),
+          level: String(ai.level || '').trim().slice(0, 12),
+          coreSummary: String(ai.coreSummary || '').trim().slice(0, 140),
+          coachTip: String(ai.coachTip || '').trim().slice(0, 280),
+          spans,
+          paraphrases,
+          speakAlong,
           wordByWord
         };
       }
@@ -818,12 +837,15 @@ Return strict JSON only:
     aiPowered: false,
     isJapanese,
     translation: trans.translated || '',
+    tone: '',
     level: '',
-    chunks: [],
-    expressions: [],
-    structures: [],
+    coreSummary: '',
+    coachTip: '',
+    spans: [],
+    paraphrases: [],
+    speakAlong: [],
     wordByWord: [],
-    freeHint: '目前為免費翻譯模式。於側欄「AI 設定」填入免費 Groq 或 Gemini API Key，即可解鎖彩色意群切分、必學道地片語收卡與核心句型公式。'
+    freeHint: '目前為免費翻譯模式。於側欄「AI 設定」填入免費 Groq 或 Gemini API Key，即可解鎖互動彩色底線拆解、主幹透視、母語語感點撥與直接套用仿說。'
   };
 }
 

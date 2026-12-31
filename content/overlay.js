@@ -204,6 +204,8 @@
   let translateFlushTimer = null;
   const glossCache = new Map();
   const grammarCache = new Map();
+  let activeGrammarStepper = null;
+  let grammarHoverTimer = null;
   const furiganaMap = new Map();
   const furiganaInFlight = new Set();
 
@@ -2023,329 +2025,447 @@
       }
       .lg-popover.hidden { display: none; }
       .lg-popover.is-grammar {
-        width: min(556px, 90vw);
-        max-height: 68vh;
+        width: min(520px, 92vw);
+        max-height: 70vh;
         padding: 15px 18px 16px;
-        background: linear-gradient(155deg, rgba(18, 28, 48, 0.78) 0%, rgba(9, 14, 26, 0.72) 100%);
+        background: rgba(13, 19, 34, 0.84);
+        backdrop-filter: blur(26px) saturate(175%);
+        -webkit-backdrop-filter: blur(26px) saturate(175%);
+        border: 1px solid rgba(255, 255, 255, 0.13);
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.09);
       }
 
-      /* Redesigned Wide 2-Column Grammar Card */
-      .lg-gr-hero {
-        background: rgba(8, 13, 24, 0.44);
-        border: 1px solid rgba(255, 255, 255, 0.11);
-        border-radius: 14px;
-        padding: 11px 12px;
-        margin-bottom: 11px;
-      }
-      .lg-chunk-flow {
+      /* v1.8.0 Editorial Magazine + Interactive Underlines Grammar Card */
+      .lg-gr-topbar {
         display: flex;
-        flex-wrap: wrap;
-        gap: 7px;
-        align-items: stretch;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding-bottom: 10px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.09);
       }
-      .lg-chunk-card {
-        appearance: none;
-        display: flex;
-        flex-direction: column;
-        align-items: flex-start;
-        gap: 4px;
-        padding: 7px 10px;
-        border-radius: 11px;
-        border: 1px solid rgba(125, 211, 252, 0.34);
-        background: rgba(56, 189, 248, 0.13);
-        color: #f8fafc;
-        text-align: left;
-        cursor: pointer;
-        max-width: 100%;
-        transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease;
-      }
-      .lg-chunk-card:hover {
-        transform: translateY(-1px);
-        background: rgba(56, 189, 248, 0.21);
-      }
-      .lg-chunk-card[data-role="clause"] {
-        background: rgba(167, 139, 250, 0.13);
-        border-color: rgba(196, 181, 253, 0.36);
-      }
-      .lg-chunk-card[data-role="clause"]:hover {
-        background: rgba(167, 139, 250, 0.22);
-      }
-      .lg-chunk-card[data-role="phrase"] {
-        background: rgba(251, 191, 36, 0.13);
-        border-color: rgba(253, 230, 138, 0.36);
-      }
-      .lg-chunk-card[data-role="phrase"]:hover {
-        background: rgba(251, 191, 36, 0.22);
-      }
-      .lg-chunk-card[data-role="modifier"] {
-        background: rgba(52, 211, 153, 0.12);
-        border-color: rgba(110, 231, 183, 0.34);
-      }
-      .lg-chunk-card[data-role="modifier"]:hover {
-        background: rgba(52, 211, 153, 0.2);
-      }
-      .lg-chunk-text {
-        font-size: 13.5px;
-        font-weight: 650;
-        color: #ffffff;
-        line-height: 1.35;
-        letter-spacing: 0.01em;
-      }
-      .lg-chunk-meta {
+      .lg-gr-title-wrap {
         display: flex;
         align-items: center;
         flex-wrap: wrap;
-        gap: 5px;
-        font-size: 11px;
-        line-height: 1.3;
-      }
-      .lg-chunk-role {
-        font-weight: 700;
-        padding: 1px 5px;
-        border-radius: 5px;
-        background: rgba(255, 255, 255, 0.11);
-        color: #7dd3fc;
-      }
-      .lg-chunk-card[data-role="clause"] .lg-chunk-role { color: #c4b5fd; }
-      .lg-chunk-card[data-role="phrase"] .lg-chunk-role { color: #fde68a; }
-      .lg-chunk-card[data-role="modifier"] .lg-chunk-role { color: #6ee7b7; }
-      .lg-chunk-gloss {
-        color: rgba(226, 232, 240, 0.86);
-      }
-      .lg-gr-plain-sentence {
-        font-size: 14.5px;
-        font-weight: 600;
-        color: #ffffff;
-        line-height: 1.48;
-        word-break: break-word;
-      }
-      .lg-gr-trans {
-        margin-top: 9px;
-        padding-left: 9px;
-        border-left: 2.5px solid rgba(125, 211, 252, 0.72);
-        font-size: 13.5px;
-        font-weight: 600;
-        color: #bae6fd;
-        line-height: 1.45;
-      }
-      .lg-gr-grid {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 10px;
-      }
-      .lg-gr-grid.single-col {
-        grid-template-columns: 1fr;
-      }
-      @media (max-width: 520px) {
-        .lg-gr-grid { grid-template-columns: 1fr; }
-      }
-      .lg-gr-col {
-        display: flex;
-        flex-direction: column;
         gap: 7px;
         min-width: 0;
       }
-      .lg-gr-col-title {
+      .lg-gr-title {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 12.5px;
+        font-weight: 700;
+        color: rgba(255, 255, 255, 0.96);
+        letter-spacing: 0.01em;
+      }
+      .lg-gr-tone {
+        font-size: 11px;
+        color: rgba(203, 213, 225, 0.84);
+        white-space: nowrap;
+      }
+      .lg-gr-level {
+        font-size: 10.5px;
+        font-weight: 700;
+        padding: 1px 6px;
+        border-radius: 5px;
+        background: rgba(255, 255, 255, 0.10);
+        color: #bae6fd;
+      }
+      .lg-gr-top-actions {
         display: flex;
         align-items: center;
         gap: 6px;
+        flex-shrink: 0;
+      }
+      .lg-gr-xray-btn {
+        appearance: none;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 4px 10px;
+        border-radius: 999px;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: rgba(255, 255, 255, 0.06);
+        color: rgba(226, 232, 240, 0.9);
         font-size: 11px;
-        font-weight: 700;
-        letter-spacing: 0.04em;
-        color: rgba(226, 232, 240, 0.78);
+        font-weight: 600;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+      }
+      .lg-gr-xray-btn:hover {
+        background: rgba(255, 255, 255, 0.13);
+        color: #ffffff;
+      }
+      .lg-gr-xray-btn.active {
+        background: rgba(56, 189, 248, 0.22);
+        border-color: rgba(56, 189, 248, 0.56);
+        color: #bae6fd;
+      }
+      .lg-gr-hero {
+        padding: 13px 0 11px;
+      }
+      .lg-gr-sentence {
+        font-size: 16px;
+        line-height: 1.78;
+        font-weight: 600;
+        color: #ffffff;
+        letter-spacing: -0.01em;
+        word-break: break-word;
+      }
+      .lg-gr-span {
+        cursor: pointer;
+        padding-bottom: 2px;
+        border-radius: 3px 3px 0 0;
+        transition: background 0.15s ease, opacity 0.2s ease, color 0.2s ease;
+      }
+      .lg-gr-span.type-core { border-bottom: 2px solid rgba(96, 165, 250, 0.88); }
+      .lg-gr-span.type-core:hover,
+      .lg-gr-span.type-core.is-active { background: rgba(96, 165, 250, 0.22); }
+      .lg-gr-span.type-expr { border-bottom: 2px solid rgba(251, 191, 36, 0.88); }
+      .lg-gr-span.type-expr:hover,
+      .lg-gr-span.type-expr.is-active { background: rgba(251, 191, 36, 0.22); }
+      .lg-gr-span.type-mod { border-bottom: 1.5px dashed rgba(192, 132, 252, 0.85); }
+      .lg-gr-span.type-mod:hover,
+      .lg-gr-span.type-mod.is-active { background: rgba(192, 132, 252, 0.22); }
+      .lg-gr-span.xray-dim {
+        opacity: 0.25;
+        font-weight: 400;
+        border-bottom-color: transparent;
+        background: transparent;
+      }
+      .lg-gr-span.xray-lit {
+        color: #7dd3fc;
+        border-bottom: 2px solid #38bdf8;
+        background: rgba(56, 189, 248, 0.15);
+      }
+      .lg-gr-inline-speak {
+        appearance: none;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        vertical-align: middle;
+        margin-left: 7px;
+        width: 24px;
+        height: 24px;
+        border-radius: 50%;
+        border: none;
+        background: rgba(255, 255, 255, 0.10);
+        color: #bae6fd;
+        cursor: pointer;
+        transition: background 0.15s ease, color 0.15s ease, transform 0.12s ease;
+      }
+      .lg-gr-inline-speak:hover {
+        background: rgba(56, 189, 248, 0.28);
+        color: #ffffff;
+        transform: scale(1.06);
+      }
+      .lg-gr-trans {
+        margin-top: 6px;
+        font-size: 13px;
+        font-weight: 500;
+        color: rgba(253, 230, 138, 0.88);
+        line-height: 1.5;
+      }
+      .lg-gr-spotlight {
+        padding: 10px 12px;
+        border-radius: 12px;
+        background: rgba(255, 255, 255, 0.055);
+        border: 1px solid rgba(255, 255, 255, 0.065);
+        margin-bottom: 12px;
+        min-height: 64px;
+      }
+      .lg-gr-spot-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 5px;
+      }
+      .lg-gr-spot-left {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+        flex-wrap: wrap;
       }
       .lg-gr-dot {
-        width: 7px;
-        height: 7px;
+        width: 6px;
+        height: 6px;
         border-radius: 50%;
         flex-shrink: 0;
       }
-      .lg-gr-dot.amber { background: #fbbf24; box-shadow: 0 0 0 3px rgba(251, 191, 36, 0.18); }
-      .lg-gr-dot.blue { background: #60a5fa; box-shadow: 0 0 0 3px rgba(96, 165, 250, 0.18); }
-      .lg-gr-dot.emerald { background: #34d399; box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.18); }
-      .lg-expr-card {
-        background: rgba(255, 255, 255, 0.065);
-        border: 1px solid rgba(253, 230, 138, 0.2);
-        border-radius: 12px;
-        padding: 9px 10px;
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
+      .lg-gr-dot.core { background: #38bdf8; }
+      .lg-gr-dot.expr { background: #fbbf24; }
+      .lg-gr-dot.mod { background: #c084fc; }
+      .lg-gr-spot-role {
+        font-size: 11px;
+        font-weight: 700;
+        flex-shrink: 0;
       }
-      .lg-expr-head {
-        display: flex;
-        align-items: flex-start;
-        justify-content: space-between;
-        gap: 6px;
-      }
-      .lg-expr-phrase {
+      .lg-gr-spot-role.core { color: #7dd3fc; }
+      .lg-gr-spot-role.expr { color: #fcd34d; }
+      .lg-gr-spot-role.mod { color: #d8b4fe; }
+      .lg-gr-spot-phrase {
         appearance: none;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
         background: transparent;
         border: none;
         padding: 0;
-        color: #fde68a;
-        font-size: 13px;
+        color: #ffffff;
+        font-size: 12.5px;
         font-weight: 700;
-        line-height: 1.35;
-        text-align: left;
         cursor: pointer;
+        text-align: left;
+        max-width: 100%;
       }
-      .lg-expr-phrase:hover {
+      .lg-gr-spot-phrase:hover {
+        color: #bae6fd;
         text-decoration: underline;
-        color: #fef3c7;
+      }
+      .lg-gr-mini-spk {
+        display: inline-flex;
+        align-items: center;
+        opacity: 0.58;
+        color: #bae6fd;
+        flex-shrink: 0;
+        transition: opacity 0.15s ease;
+      }
+      .lg-gr-spot-phrase:hover .lg-gr-mini-spk,
+      .lg-gr-click-line:hover .lg-gr-mini-spk {
+        opacity: 1;
+      }
+      .lg-gr-spot-right {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        flex-shrink: 0;
       }
       .lg-expr-save {
         appearance: none;
         display: inline-flex;
         align-items: center;
         gap: 3px;
-        padding: 2px 7px;
+        padding: 2px 9px;
         border-radius: 999px;
-        border: 1px solid rgba(138, 180, 248, 0.4);
-        background: rgba(66, 133, 244, 0.22);
-        color: #e8f0fe;
-        font-size: 10.5px;
+        border: 1px solid rgba(147, 197, 253, 0.25);
+        background: rgba(255, 255, 255, 0.10);
+        color: #bae6fd;
+        font-size: 11px;
         font-weight: 600;
         cursor: pointer;
         white-space: nowrap;
-        flex-shrink: 0;
-        transition: background 0.15s ease, border-color 0.15s ease;
+        transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
       }
       .lg-expr-save:hover {
-        background: rgba(66, 133, 244, 0.36);
+        background: rgba(255, 255, 255, 0.20);
+        color: #ffffff;
       }
       .lg-expr-save.is-saved {
-        background: rgba(52, 168, 83, 0.22);
-        border-color: rgba(129, 201, 149, 0.45);
-        color: #ceead6;
+        background: rgba(16, 185, 129, 0.22);
+        border-color: rgba(110, 231, 183, 0.42);
+        color: #6ee7b7;
       }
-      .lg-expr-meaning {
-        font-size: 12.5px;
-        font-weight: 500;
-        color: #f8fafc;
-        line-height: 1.4;
-      }
-      .lg-expr-note {
-        font-size: 11.5px;
-        color: rgba(203, 213, 225, 0.76);
-        line-height: 1.4;
-      }
-      .lg-rule-card {
-        background: rgba(255, 255, 255, 0.065);
-        border: 1px solid rgba(147, 197, 253, 0.22);
-        border-left: 3px solid #60a5fa;
-        border-radius: 12px;
-        padding: 9px 11px;
-        display: flex;
-        flex-direction: column;
-        gap: 5px;
-      }
-      .lg-rule-top {
-        display: flex;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 5px;
-      }
-      .lg-rule-formula {
-        display: inline-block;
-        padding: 2px 7px;
-        border-radius: 6px;
-        background: rgba(66, 133, 244, 0.2);
-        border: 1px solid rgba(147, 197, 253, 0.3);
-        color: #e0f2fe;
-        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-        font-size: 11.5px;
-        font-weight: 600;
-        line-height: 1.35;
-        word-break: break-word;
-      }
-      .lg-rule-title {
-        font-size: 12.5px;
-        font-weight: 700;
-        color: #ffffff;
-        line-height: 1.35;
-      }
-      .lg-rule-exp {
+      .lg-gr-step-btn {
+        appearance: none;
+        width: 20px;
+        height: 20px;
+        border-radius: 50%;
+        border: none;
+        background: rgba(255, 255, 255, 0.08);
+        color: rgba(203, 213, 225, 0.9);
         font-size: 12px;
-        color: rgba(226, 232, 240, 0.88);
-        line-height: 1.48;
+        line-height: 1;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        transition: background 0.15s ease, color 0.15s ease;
       }
-      .lg-jp-wbw-section {
-        margin-top: 12px;
-        padding-top: 10px;
-        border-top: 1px solid rgba(255, 255, 255, 0.1);
+      .lg-gr-step-btn:hover {
+        background: rgba(255, 255, 255, 0.18);
+        color: #ffffff;
+      }
+      .lg-gr-step-count {
+        font-size: 10.5px;
+        color: rgba(148, 163, 184, 0.92);
+        font-variant-numeric: tabular-nums;
+        padding: 0 2px;
+      }
+      .lg-gr-spot-body {
+        font-size: 12px;
+        color: rgba(226, 232, 240, 0.92);
+        line-height: 1.55;
+      }
+      .lg-gr-rows {
         display: flex;
         flex-direction: column;
+      }
+      .lg-gr-row {
+        display: grid;
+        grid-template-columns: 52px minmax(0, 1fr);
+        gap: 10px;
+        padding: 9px 0;
+        border-top: 1px solid rgba(255, 255, 255, 0.08);
+        align-items: baseline;
+      }
+      .lg-gr-row:first-child {
+        border-top: 1px solid rgba(255, 255, 255, 0.08);
+      }
+      .lg-gr-row:last-child {
+        padding-bottom: 2px;
+      }
+      .lg-gr-row.align-top {
+        align-items: start;
+      }
+      @media (max-width: 440px) {
+        .lg-gr-row {
+          grid-template-columns: 1fr;
+          gap: 4px;
+        }
+      }
+      .lg-gr-row-label {
+        font-size: 11.5px;
+        font-weight: 700;
+        letter-spacing: 0.02em;
+        white-space: nowrap;
+      }
+      .lg-gr-row-label.sky { color: #7dd3fc; }
+      .lg-gr-row-label.violet { color: #c4b5fd; }
+      .lg-gr-row-label.amber { color: #fcd34d; }
+      .lg-gr-row-label.emerald { color: #6ee7b7; padding-top: 3px; }
+      .lg-gr-row-body {
+        font-size: 12px;
+        color: rgba(241, 245, 249, 0.92);
+        line-height: 1.55;
+        min-width: 0;
+      }
+      .lg-gr-list {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .lg-gr-para-item {
+        display: flex;
+        align-items: baseline;
         gap: 7px;
       }
-      .lg-jp-wbw-flow {
+      .lg-gr-para-tag {
+        font-size: 10.5px;
+        color: rgba(148, 163, 184, 0.92);
+        flex-shrink: 0;
+        white-space: nowrap;
+      }
+      .lg-gr-click-line {
+        appearance: none;
+        background: transparent;
+        border: none;
+        padding: 0;
+        color: rgba(241, 245, 249, 0.94);
+        font-size: 12px;
+        line-height: 1.48;
+        text-align: left;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: baseline;
+        gap: 5px;
+        transition: color 0.15s ease;
+      }
+      .lg-gr-click-line:hover {
+        color: #7dd3fc;
+      }
+      .lg-gr-speak-item {
+        appearance: none;
+        background: transparent;
+        border: none;
+        padding: 0;
+        width: 100%;
+        text-align: left;
+        cursor: pointer;
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+      }
+      .lg-gr-speak-orig {
+        font-size: 12px;
+        font-weight: 500;
+        color: #ffffff;
+        line-height: 1.45;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        transition: color 0.15s ease;
+      }
+      .lg-gr-speak-item:hover .lg-gr-speak-orig {
+        color: #fde68a;
+      }
+      .lg-gr-speak-item:hover .lg-gr-mini-spk {
+        opacity: 1;
+      }
+      .lg-gr-speak-trans {
+        font-size: 11px;
+        color: rgba(148, 163, 184, 0.9);
+        line-height: 1.4;
+      }
+      .lg-jp-inline-flow {
         display: flex;
         flex-wrap: wrap;
-        gap: 6px;
+        align-items: flex-end;
+        gap: 8px 12px;
       }
       .lg-jp-token {
         appearance: none;
+        background: transparent;
+        border: none;
+        padding: 0;
         display: inline-flex;
         flex-direction: column;
         align-items: flex-start;
-        gap: 2px;
-        padding: 6px 9px;
-        border-radius: 10px;
-        border: 1px solid rgba(110, 231, 183, 0.24);
-        background: rgba(255, 255, 255, 0.065);
-        color: #ffffff;
         text-align: left;
         cursor: pointer;
-        transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease;
+        transition: transform 0.12s ease;
       }
       .lg-jp-token:hover {
         transform: translateY(-1px);
-        background: rgba(52, 211, 153, 0.16);
-        border-color: rgba(110, 231, 183, 0.5);
-      }
-      .lg-jp-token.is-particle {
-        border-color: rgba(196, 181, 253, 0.28);
-        background: rgba(139, 92, 246, 0.12);
-      }
-      .lg-jp-token.is-particle:hover {
-        background: rgba(139, 92, 246, 0.24);
-        border-color: rgba(196, 181, 253, 0.55);
       }
       .lg-jp-token-reading {
         font-size: 9.5px;
         line-height: 1.1;
-        color: #93c5fd;
+        min-height: 11px;
+        color: rgba(125, 211, 252, 0.88);
         font-weight: 500;
       }
       .lg-jp-token-word {
-        font-size: 13.5px;
+        font-size: 12.5px;
         font-weight: 700;
-        line-height: 1.25;
+        line-height: 1.3;
         color: #ffffff;
+        transition: color 0.15s ease;
       }
-      .lg-jp-token-meta {
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-        flex-wrap: wrap;
-        margin-top: 1px;
-      }
-      .lg-jp-token-pos {
-        font-size: 9.5px;
-        font-weight: 700;
-        padding: 1px 5px;
-        border-radius: 999px;
-        background: rgba(52, 211, 153, 0.2);
-        color: #a7f3d0;
-      }
-      .lg-jp-token.is-particle .lg-jp-token-pos {
-        background: rgba(167, 139, 250, 0.24);
+      .lg-jp-token.is-particle .lg-jp-token-word {
         color: #ddd6fe;
       }
-      .lg-jp-token-meaning {
-        font-size: 11px;
-        color: rgba(226, 232, 240, 0.86);
+      .lg-jp-token:hover .lg-jp-token-word {
+        color: #6ee7b7;
+      }
+      .lg-jp-token-meta {
+        font-size: 10px;
         line-height: 1.25;
+        color: rgba(148, 163, 184, 0.92);
+        display: inline-flex;
+        align-items: baseline;
+        gap: 3px;
+      }
+      .lg-jp-token-pos {
+        font-weight: 700;
+        color: rgba(110, 231, 183, 0.9);
+      }
+      .lg-jp-token.is-particle .lg-jp-token-pos {
+        color: rgba(196, 181, 253, 0.92);
       }
       .lg-gr-free-card {
         margin-top: 8px;
@@ -4183,6 +4303,11 @@
 
   function closePopover() {
     if (!ui?.popover) return;
+    activeGrammarStepper = null;
+    if (grammarHoverTimer) {
+      clearTimeout(grammarHoverTimer);
+      grammarHoverTimer = null;
+    }
     ui.popover.classList.add('hidden');
     ui.popover.classList.remove('is-grammar');
     ui.container.classList.remove('pinned-bar');
@@ -4196,6 +4321,11 @@
 
   async function openWordPopover(word, sentence) {
     if (!ui?.popover) return;
+    activeGrammarStepper = null;
+    if (grammarHoverTimer) {
+      clearTimeout(grammarHoverTimer);
+      grammarHoverTimer = null;
+    }
     if (ui.moreMenu) {
       ui.moreMenu.classList.add('hidden');
       ui.moreBtn?.classList.remove('active');
@@ -4353,199 +4483,395 @@
     return settings.sourceLang !== 'auto' ? settings.sourceLang : track?.lang || 'auto';
   }
 
-  function buildGrammarHeader(sentence, level = '', aiPowered = false) {
-    const header = createEl('div', 'lg-pop-header');
-    const titleWrap = createEl('div', 'lg-pop-word-wrap');
-    titleWrap.append(createSvgIcon('sparkles', 15), createEl('span', 'lg-pop-word', '句子文法解析'));
-    if (level) titleWrap.appendChild(createEl('span', 'lg-badge', level));
-    if (aiPowered) titleWrap.appendChild(createEl('span', 'lg-badge lg-badge-ai', 'AI 解析'));
+  function buildSentenceSpanSegments(sentence, spans) {
+    if (!Array.isArray(spans) || !spans.length) return [];
+    const src = String(sentence || '');
+    const lowerSrc = src.toLowerCase();
+    const segments = [];
+    let cursor = 0;
+    let matchedAll = true;
 
-    const actions = createEl('div', 'lg-pop-actions');
-    const langHint = getGrammarLangHint();
+    for (let i = 0; i < spans.length; i++) {
+      const sp = spans[i];
+      const text = String(sp?.text || '').trim();
+      if (!text) continue;
+      let idx = src.indexOf(text, cursor);
+      if (idx < 0) idx = lowerSrc.indexOf(text.toLowerCase(), cursor);
+      if (idx < 0) {
+        matchedAll = false;
+        break;
+      }
+      if (idx > cursor) {
+        segments.push({ text: src.slice(cursor, idx), spanIndex: -1 });
+      }
+      segments.push({ text: src.slice(idx, idx + text.length), spanIndex: i });
+      cursor = idx + text.length;
+    }
 
-    const speakNormalBtn = createEl('button', 'lg-icon-btn icon-only');
-    speakNormalBtn.type = 'button';
-    speakNormalBtn.title = '原速朗讀整句';
-    speakNormalBtn.setAttribute('aria-label', '原速朗讀整句');
-    speakNormalBtn.appendChild(createSvgIcon('volume', 13));
-    speakNormalBtn.addEventListener('click', () => speakText(sentence, langHint, 0.92));
+    if (matchedAll && segments.length) {
+      if (cursor < src.length) {
+        segments.push({ text: src.slice(cursor), spanIndex: -1 });
+      }
+      return segments;
+    }
 
-    const speakSlowBtn = createEl('button', 'lg-icon-btn', '0.75x');
-    speakSlowBtn.type = 'button';
-    speakSlowBtn.title = '慢速朗讀整句（0.75x）';
-    speakSlowBtn.setAttribute('aria-label', '慢速朗讀整句');
-    speakSlowBtn.addEventListener('click', () => speakText(sentence, langHint, 0.72));
+    const isCjkLike = /[\u3040-\u30FF\u4E00-\u9FFF]/.test(src);
+    const fallback = [];
+    spans.forEach((sp, i) => {
+      const text = String(sp?.text || '').trim();
+      if (!text) return;
+      if (i > 0 && !isCjkLike) fallback.push({ text: ' ', spanIndex: -1 });
+      fallback.push({ text, spanIndex: i });
+    });
+    return fallback;
+  }
+
+  function buildGrammarHeader(opts = {}) {
+    const { tone = '', level = '', showXray = false, onToggleXray = null } = opts;
+    const header = createEl('div', 'lg-gr-topbar');
+    const titleWrap = createEl('div', 'lg-gr-title-wrap');
+
+    const title = createEl('span', 'lg-gr-title');
+    title.append(createSvgIcon('sparkles', 13), document.createTextNode('句子精講'));
+    titleWrap.appendChild(title);
+    if (tone) titleWrap.appendChild(createEl('span', 'lg-gr-tone', tone));
+    if (level) titleWrap.appendChild(createEl('span', 'lg-gr-level', level));
+
+    const actions = createEl('div', 'lg-gr-top-actions');
+    let xrayBtn = null;
+    if (showXray && typeof onToggleXray === 'function') {
+      xrayBtn = createEl('button', 'lg-gr-xray-btn', '✦ 透視主幹');
+      xrayBtn.type = 'button';
+      xrayBtn.title = '切換主幹透視模式（淡化修飾語、凸顯核心骨架）';
+      xrayBtn.addEventListener('click', onToggleXray);
+      actions.appendChild(xrayBtn);
+    }
 
     const closeBtn = createEl('button', 'lg-icon-btn icon-only');
     closeBtn.type = 'button';
     closeBtn.setAttribute('aria-label', '關閉');
     closeBtn.appendChild(createSvgIcon('close', 13));
     closeBtn.addEventListener('click', closePopover);
+    actions.appendChild(closeBtn);
 
-    actions.append(speakNormalBtn, speakSlowBtn, closeBtn);
     header.append(titleWrap, actions);
-    return header;
+    return { header, xrayBtn };
+  }
+
+  function createMiniSpeakerCue() {
+    const wrap = createEl('span', 'lg-gr-mini-spk');
+    wrap.appendChild(createSvgIcon('volume', 11));
+    return wrap;
   }
 
   function renderGrammarCardContent(sentence, g) {
     clearEl(ui.popover);
-    ui.popover.appendChild(buildGrammarHeader(sentence, g.level || '', Boolean(g.aiPowered)));
+    activeGrammarStepper = null;
+    if (grammarHoverTimer) {
+      clearTimeout(grammarHoverTimer);
+      grammarHoverTimer = null;
+    }
 
     const langHint = getGrammarLangHint();
-    const hero = createEl('div', 'lg-gr-hero');
+    const spans = Array.isArray(g.spans) ? g.spans.filter((s) => s && s.text) : [];
+    const defaultCoreIdx = spans.findIndex((s) => s.type === 'core');
+    let activeSpanIdx = defaultCoreIdx >= 0 ? defaultCoreIdx : 0;
+    let xrayActive = false;
 
-    const chunks = Array.isArray(g.chunks) ? g.chunks.filter((c) => c && c.text) : [];
-    if (chunks.length) {
-      const flow = createEl('div', 'lg-chunk-flow');
-      for (const ch of chunks) {
-        const card = createEl('button', 'lg-chunk-card');
-        card.type = 'button';
-        card.dataset.role = ch.role || 'core';
-        card.title = '點擊朗讀此意群';
-        card.appendChild(createEl('span', 'lg-chunk-text', ch.text));
-        if (ch.roleLabel || ch.gloss) {
-          const meta = createEl('span', 'lg-chunk-meta');
-          if (ch.roleLabel) meta.appendChild(createEl('span', 'lg-chunk-role', ch.roleLabel));
-          if (ch.gloss) meta.appendChild(createEl('span', 'lg-chunk-gloss', ch.gloss));
-          card.appendChild(meta);
-        }
-        card.addEventListener('click', () => speakText(ch.text, langHint, 0.88));
-        flow.appendChild(card);
+    const spanElementsByIndex = new Map();
+    const spotlightEl = spans.length || g.coreSummary ? createEl('div', 'lg-gr-spotlight') : null;
+
+    const hasXrayToggle = spans.length > 1 || Boolean(g.coreSummary);
+    const { header, xrayBtn } = buildGrammarHeader({
+      tone: g.tone || '',
+      level: g.level || '',
+      showXray: hasXrayToggle,
+      onToggleXray: () => {
+        xrayActive = !xrayActive;
+        syncInteractiveState();
       }
-      hero.appendChild(flow);
-    } else {
-      hero.appendChild(createEl('div', 'lg-gr-plain-sentence', sentence));
+    });
+    ui.popover.appendChild(header);
+
+    function stepSpan(delta) {
+      if (spans.length <= 1) return;
+      xrayActive = false;
+      activeSpanIdx = (activeSpanIdx + delta + spans.length) % spans.length;
+      syncInteractiveState();
     }
+
+    if (spans.length > 1) {
+      activeGrammarStepper = { step: stepSpan };
+    }
+
+    function renderSpotlightBox() {
+      if (!spotlightEl) return;
+      clearEl(spotlightEl);
+
+      if (xrayActive) {
+        const head = createEl('div', 'lg-gr-spot-head');
+        const left = createEl('div', 'lg-gr-spot-left');
+        left.append(createEl('span', 'lg-gr-dot core'), createEl('span', 'lg-gr-spot-role core', '核心主幹'));
+        head.appendChild(left);
+        spotlightEl.appendChild(head);
+
+        const coreFallback = spans
+          .filter((s) => s.type === 'core')
+          .map((s) => s.text)
+          .join(' ');
+        const summaryText = g.coreSummary || coreFallback || sentence;
+        spotlightEl.appendChild(createEl('div', 'lg-gr-spot-body', summaryText));
+        return;
+      }
+
+      const sp = spans[Math.min(activeSpanIdx, spans.length - 1)];
+      if (!sp) return;
+      const roleType = sp.type === 'expr' || sp.type === 'mod' ? sp.type : 'core';
+      const head = createEl('div', 'lg-gr-spot-head');
+      const left = createEl('div', 'lg-gr-spot-left');
+
+      left.append(
+        createEl('span', `lg-gr-dot ${roleType}`),
+        createEl('span', `lg-gr-spot-role ${roleType}`, sp.label || (roleType === 'core' ? '核心主幹' : roleType === 'expr' ? '道地片語' : '語境補充'))
+      );
+
+      const phraseText = sp.phrase || sp.text;
+      const phraseBtn = createEl('button', 'lg-gr-spot-phrase');
+      phraseBtn.type = 'button';
+      phraseBtn.title = '點擊朗讀片語';
+      phraseBtn.append(document.createTextNode(phraseText), createMiniSpeakerCue());
+      phraseBtn.addEventListener('click', () => speakText(phraseText, langHint, 0.9));
+      left.appendChild(phraseBtn);
+
+      const right = createEl('div', 'lg-gr-spot-right');
+      const normalizedPhrase = phraseText.toLowerCase().trim();
+      const alreadySaved = savedWordsSet.has(normalizedPhrase);
+      const saveBtn = createEl('button', `lg-expr-save${alreadySaved ? ' is-saved' : ''}`);
+      saveBtn.type = 'button';
+      const setSaveState = (saved) => {
+        clearEl(saveBtn);
+        saveBtn.classList.toggle('is-saved', saved);
+        saveBtn.append(
+          createSvgIcon(saved ? 'bookmarkCheck' : 'bookmarkPlus', 11),
+          document.createTextNode(saved ? '已存' : '存卡')
+        );
+      };
+      setSaveState(alreadySaved);
+      saveBtn.addEventListener('click', async () => {
+        const thumb = captureVideoThumbnail(activeVideo);
+        const saveResp = await sendRuntimeMessage({
+          type: 'SAVE_VOCAB',
+          payload: {
+            word: phraseText,
+            meaning: sp.meaning || sp.detail || '',
+            phonetic: '',
+            sentence,
+            translation: g.translation || translationMap.get(sentence) || '',
+            thumbnail: thumb,
+            videoTitle: document.title || '',
+            videoUrl: window.location.href
+          }
+        });
+        if (saveResp?.ok) {
+          savedWordsSet.add(normalizedPhrase);
+          setSaveState(true);
+          showHudToast(`已收藏「${phraseText}」✓`);
+        }
+      });
+      right.appendChild(saveBtn);
+
+      if (spans.length > 1) {
+        const prevBtn = createEl('button', 'lg-gr-step-btn', '‹');
+        prevBtn.type = 'button';
+        prevBtn.title = '上一個片段（←）';
+        prevBtn.setAttribute('aria-label', '上一個片段');
+        prevBtn.addEventListener('click', () => stepSpan(-1));
+
+        const counter = createEl('span', 'lg-gr-step-count', `${activeSpanIdx + 1}/${spans.length}`);
+
+        const nextBtn = createEl('button', 'lg-gr-step-btn', '›');
+        nextBtn.type = 'button';
+        nextBtn.title = '下一個片段（→）';
+        nextBtn.setAttribute('aria-label', '下一個片段');
+        nextBtn.addEventListener('click', () => stepSpan(1));
+
+        right.append(prevBtn, counter, nextBtn);
+      }
+
+      head.append(left, right);
+      spotlightEl.appendChild(head);
+
+      const bodyText =
+        sp.meaning && sp.detail
+          ? `${sp.meaning} — ${sp.detail}`
+          : sp.detail || sp.meaning || sp.text;
+      spotlightEl.appendChild(createEl('div', 'lg-gr-spot-body', bodyText));
+    }
+
+    function syncInteractiveState() {
+      if (xrayBtn) {
+        xrayBtn.classList.toggle('active', xrayActive);
+        xrayBtn.textContent = xrayActive ? '✦ 主幹透視：開' : '✦ 透視主幹';
+      }
+      for (const [idx, el] of spanElementsByIndex.entries()) {
+        const sp = spans[idx];
+        const isCore = sp?.type === 'core';
+        el.classList.toggle('xray-lit', xrayActive && isCore);
+        el.classList.toggle('xray-dim', xrayActive && !isCore);
+        el.classList.toggle('is-active', !xrayActive && idx === activeSpanIdx);
+      }
+      renderSpotlightBox();
+    }
+
+    // Hero Sentence + Inline End-of-Sentence Speaker
+    const hero = createEl('div', 'lg-gr-hero');
+    const sentenceEl = createEl('div', 'lg-gr-sentence');
+    const segments = buildSentenceSpanSegments(sentence, spans);
+
+    if (segments.length) {
+      for (const seg of segments) {
+        if (seg.spanIndex < 0) {
+          sentenceEl.appendChild(document.createTextNode(seg.text));
+          continue;
+        }
+        const sp = spans[seg.spanIndex];
+        const roleType = sp?.type === 'expr' || sp?.type === 'mod' ? sp.type : 'core';
+        const spanEl = createEl('span', `lg-gr-span type-${roleType}`, seg.text);
+        spanEl.addEventListener('mouseenter', () => {
+          if (xrayActive || activeSpanIdx === seg.spanIndex) return;
+          if (grammarHoverTimer) clearTimeout(grammarHoverTimer);
+          grammarHoverTimer = setTimeout(() => {
+            grammarHoverTimer = null;
+            if (!xrayActive && activeSpanIdx !== seg.spanIndex) {
+              activeSpanIdx = seg.spanIndex;
+              syncInteractiveState();
+            }
+          }, 90);
+        });
+        spanEl.addEventListener('mouseleave', () => {
+          if (grammarHoverTimer) {
+            clearTimeout(grammarHoverTimer);
+            grammarHoverTimer = null;
+          }
+        });
+        spanEl.addEventListener('click', () => {
+          if (grammarHoverTimer) {
+            clearTimeout(grammarHoverTimer);
+            grammarHoverTimer = null;
+          }
+          xrayActive = false;
+          activeSpanIdx = seg.spanIndex;
+          syncInteractiveState();
+        });
+        spanElementsByIndex.set(seg.spanIndex, spanEl);
+        sentenceEl.appendChild(spanEl);
+      }
+    } else {
+      sentenceEl.appendChild(document.createTextNode(sentence));
+    }
+
+    const inlineSpeakBtn = createEl('button', 'lg-gr-inline-speak');
+    inlineSpeakBtn.type = 'button';
+    inlineSpeakBtn.title = '朗讀整句';
+    inlineSpeakBtn.setAttribute('aria-label', '朗讀整句');
+    inlineSpeakBtn.appendChild(createSvgIcon('volume', 13));
+    inlineSpeakBtn.addEventListener('click', () => speakText(sentence, langHint, 0.92));
+    sentenceEl.appendChild(inlineSpeakBtn);
+    hero.appendChild(sentenceEl);
 
     if (g.translation) {
       hero.appendChild(createEl('div', 'lg-gr-trans', g.translation));
     }
     ui.popover.appendChild(hero);
 
-    const expressions = Array.isArray(g.expressions) ? g.expressions.filter((e) => e && e.phrase) : [];
-    const structures = Array.isArray(g.structures)
-      ? g.structures.filter((s) => s && (s.pattern || s.title || s.explanation))
-      : [];
+    if (spotlightEl) {
+      ui.popover.appendChild(spotlightEl);
+      syncInteractiveState();
+    }
 
-    if (expressions.length || structures.length) {
-      const grid = createEl('div', `lg-gr-grid${expressions.length && structures.length ? '' : ' single-col'}`);
+    // Editorial Left-Column Rows with Color-Coded Front Labels
+    const rowsWrap = createEl('div', 'lg-gr-rows');
+    let hasRows = false;
 
-      if (expressions.length) {
-        const exprCol = createEl('div', 'lg-gr-col');
-        const colHead = createEl('div', 'lg-gr-col-title');
-        colHead.append(createEl('span', 'lg-gr-dot amber'), document.createTextNode('必學道地表達'));
-        exprCol.appendChild(colHead);
+    if (g.coachTip) {
+      const row = createEl('div', 'lg-gr-row');
+      row.append(createEl('div', 'lg-gr-row-label sky', '語感'), createEl('div', 'lg-gr-row-body', g.coachTip));
+      rowsWrap.appendChild(row);
+      hasRows = true;
+    }
 
-        for (const ex of expressions) {
-          const card = createEl('div', 'lg-expr-card');
-          const head = createEl('div', 'lg-expr-head');
-
-          const phraseBtn = createEl('button', 'lg-expr-phrase', ex.phrase);
-          phraseBtn.type = 'button';
-          phraseBtn.title = '點擊朗讀片語';
-          phraseBtn.addEventListener('click', () => speakText(ex.phrase, langHint, 0.9));
-
-          const normalizedPhrase = ex.phrase.toLowerCase().trim();
-          const alreadySaved = savedWordsSet.has(normalizedPhrase);
-          const saveBtn = createEl('button', `lg-expr-save${alreadySaved ? ' is-saved' : ''}`);
-          saveBtn.type = 'button';
-          const setSaveState = (saved) => {
-            clearEl(saveBtn);
-            saveBtn.classList.toggle('is-saved', saved);
-            saveBtn.append(
-              createSvgIcon(saved ? 'bookmarkCheck' : 'bookmarkPlus', 11),
-              document.createTextNode(saved ? '已存' : '存卡')
-            );
-          };
-          setSaveState(alreadySaved);
-          saveBtn.addEventListener('click', async () => {
-            const thumb = captureVideoThumbnail(activeVideo);
-            const saveResp = await sendRuntimeMessage({
-              type: 'SAVE_VOCAB',
-              payload: {
-                word: ex.phrase,
-                meaning: ex.meaning || '',
-                phonetic: '',
-                sentence,
-                translation: g.translation || translationMap.get(sentence) || '',
-                thumbnail: thumb,
-                videoTitle: document.title || '',
-                videoUrl: window.location.href
-              }
-            });
-            if (saveResp?.ok) {
-              savedWordsSet.add(normalizedPhrase);
-              setSaveState(true);
-              showHudToast(`已收藏片語「${ex.phrase}」✓`);
-            }
-          });
-
-          head.append(phraseBtn, saveBtn);
-          card.appendChild(head);
-          if (ex.meaning) card.appendChild(createEl('div', 'lg-expr-meaning', ex.meaning));
-          if (ex.note) card.appendChild(createEl('div', 'lg-expr-note', ex.note));
-          exprCol.appendChild(card);
-        }
-        grid.appendChild(exprCol);
+    const paraphrases = Array.isArray(g.paraphrases) ? g.paraphrases.filter((p) => p && p.text) : [];
+    if (paraphrases.length) {
+      const row = createEl('div', 'lg-gr-row');
+      const list = createEl('div', 'lg-gr-list');
+      for (const p of paraphrases) {
+        const item = createEl('div', 'lg-gr-para-item');
+        if (p.tag) item.appendChild(createEl('span', 'lg-gr-para-tag', p.tag));
+        const btn = createEl('button', 'lg-gr-click-line');
+        btn.type = 'button';
+        btn.title = '點擊朗讀';
+        btn.append(document.createTextNode(p.text), createMiniSpeakerCue());
+        btn.addEventListener('click', () => speakText(p.text, langHint, 0.92));
+        item.appendChild(btn);
+        list.appendChild(item);
       }
+      row.append(createEl('div', 'lg-gr-row-label violet', '換句說'), list);
+      rowsWrap.appendChild(row);
+      hasRows = true;
+    }
 
-      if (structures.length) {
-        const ruleCol = createEl('div', 'lg-gr-col');
-        const colHead = createEl('div', 'lg-gr-col-title');
-        colHead.append(createEl('span', 'lg-gr-dot blue'), document.createTextNode('核心文法公式'));
-        ruleCol.appendChild(colHead);
-
-        for (const st of structures) {
-          const card = createEl('div', 'lg-rule-card');
-          if (st.pattern || st.level) {
-            const top = createEl('div', 'lg-rule-top');
-            if (st.pattern) top.appendChild(createEl('span', 'lg-rule-formula', st.pattern));
-            if (st.level) top.appendChild(createEl('span', 'lg-badge', st.level));
-            card.appendChild(top);
-          }
-          if (st.title && st.title !== st.pattern) {
-            card.appendChild(createEl('div', 'lg-rule-title', st.title));
-          }
-          if (st.explanation) {
-            card.appendChild(createEl('div', 'lg-rule-exp', st.explanation));
-          }
-          ruleCol.appendChild(card);
-        }
-        grid.appendChild(ruleCol);
+    const speakAlong = Array.isArray(g.speakAlong) ? g.speakAlong.filter((ex) => ex && ex.orig) : [];
+    if (speakAlong.length) {
+      const row = createEl('div', 'lg-gr-row');
+      const list = createEl('div', 'lg-gr-list');
+      for (const ex of speakAlong) {
+        const btn = createEl('button', 'lg-gr-speak-item');
+        btn.type = 'button';
+        btn.title = '點擊跟讀發音';
+        const origLine = createEl('span', 'lg-gr-speak-orig');
+        origLine.append(document.createTextNode(ex.orig), createMiniSpeakerCue());
+        btn.appendChild(origLine);
+        if (ex.trans) btn.appendChild(createEl('span', 'lg-gr-speak-trans', ex.trans));
+        btn.addEventListener('click', () => speakText(ex.orig, langHint, 0.92));
+        list.appendChild(btn);
       }
-
-      ui.popover.appendChild(grid);
+      row.append(createEl('div', 'lg-gr-row-label amber', '直接用'), list);
+      rowsWrap.appendChild(row);
+      hasRows = true;
     }
 
     const jpTokens =
       g.isJapanese && Array.isArray(g.wordByWord) ? g.wordByWord.filter((w) => w && w.word) : [];
     if (jpTokens.length) {
-      const wbwSection = createEl('div', 'lg-jp-wbw-section');
-      const wbwHead = createEl('div', 'lg-gr-col-title');
-      wbwHead.append(createEl('span', 'lg-gr-dot emerald'), document.createTextNode('日文逐詞拆解 · 點擊發音'));
-      wbwSection.appendChild(wbwHead);
-
-      const flow = createEl('div', 'lg-jp-wbw-flow');
+      const row = createEl('div', 'lg-gr-row align-top');
+      const flow = createEl('div', 'lg-jp-inline-flow');
       for (const tok of jpTokens) {
-        const isParticle = /助詞|particle|格助|副助|終助/i.test(tok.pos || '');
+        const isParticle = /助|接|particle/i.test(tok.pos || '');
         const chip = createEl('button', `lg-jp-token${isParticle ? ' is-particle' : ''}`);
         chip.type = 'button';
         chip.title = '點擊朗讀此詞';
-        if (tok.reading && tok.reading !== tok.word) {
-          chip.appendChild(createEl('span', 'lg-jp-token-reading', tok.reading));
-        }
-        chip.appendChild(createEl('span', 'lg-jp-token-word', tok.word));
+        const readingEl = createEl(
+          'span',
+          'lg-jp-token-reading',
+          tok.reading && tok.reading !== tok.word ? tok.reading : '\u00A0'
+        );
+        chip.append(readingEl, createEl('span', 'lg-jp-token-word', tok.word));
         if (tok.pos || tok.meaning) {
           const meta = createEl('span', 'lg-jp-token-meta');
           if (tok.pos) meta.appendChild(createEl('span', 'lg-jp-token-pos', tok.pos));
-          if (tok.meaning) meta.appendChild(createEl('span', 'lg-jp-token-meaning', tok.meaning));
+          if (tok.meaning) meta.appendChild(document.createTextNode(tok.meaning));
           chip.appendChild(meta);
         }
         chip.addEventListener('click', () => speakText(tok.word, 'ja', 0.88));
         flow.appendChild(chip);
       }
-      wbwSection.appendChild(flow);
-      ui.popover.appendChild(wbwSection);
+      row.append(createEl('div', 'lg-gr-row-label emerald', '逐詞'), flow);
+      rowsWrap.appendChild(row);
+      hasRows = true;
+    }
+
+    if (hasRows) {
+      ui.popover.appendChild(rowsWrap);
     }
 
     if (!g.aiPowered && g.freeHint) {
@@ -4573,9 +4899,19 @@
     }
 
     clearEl(ui.popover);
+    activeGrammarStepper = null;
+    const { header: loadingHeader } = buildGrammarHeader();
     const loadingHero = createEl('div', 'lg-gr-hero');
-    loadingHero.appendChild(createEl('div', 'lg-gr-plain-sentence', sentence));
-    ui.popover.append(buildGrammarHeader(sentence), loadingHero, createSkeletonLoader());
+    const loadingSent = createEl('div', 'lg-gr-sentence', sentence);
+    const loadingSpk = createEl('button', 'lg-gr-inline-speak');
+    loadingSpk.type = 'button';
+    loadingSpk.title = '朗讀整句';
+    loadingSpk.setAttribute('aria-label', '朗讀整句');
+    loadingSpk.appendChild(createSvgIcon('volume', 13));
+    loadingSpk.addEventListener('click', () => speakText(sentence, langHint, 0.92));
+    loadingSent.appendChild(loadingSpk);
+    loadingHero.appendChild(loadingSent);
+    ui.popover.append(loadingHeader, loadingHero, createSkeletonLoader());
 
     const resp = await sendRuntimeMessage({
       type: 'ANALYZE_GRAMMAR',
@@ -4584,8 +4920,9 @@
 
     if (!resp?.ok || !resp.result || resp.result.error) {
       clearEl(ui.popover);
+      const { header: errHeader } = buildGrammarHeader();
       ui.popover.append(
-        buildGrammarHeader(sentence),
+        errHeader,
         loadingHero,
         createEl('div', 'lg-pop-note', resp?.result?.error || resp?.error || '句子解析失敗')
       );
@@ -4652,6 +4989,24 @@
   document.addEventListener(
     'keydown',
     (e) => {
+      if (
+        (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        activeGrammarStepper &&
+        ui?.popover &&
+        !ui.popover.classList.contains('hidden') &&
+        ui.popover.classList.contains('is-grammar')
+      ) {
+        const tag = String(e.target?.tagName || '').toLowerCase();
+        if (tag !== 'input' && tag !== 'textarea' && !e.target?.isContentEditable) {
+          e.preventDefault();
+          e.stopPropagation();
+          activeGrammarStepper.step(e.key === 'ArrowLeft' ? -1 : 1);
+          return;
+        }
+      }
       if (e.key === 'Escape') {
         if (ui?.popover && !ui.popover.classList.contains('hidden')) {
           e.preventDefault();

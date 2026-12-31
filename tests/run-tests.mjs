@@ -886,32 +886,39 @@ assert.ok(
   'Web Fullscreen must expand YouTube .html5-video-container and any zero-height video wrappers to prevent black screen'
 );
 
-// 31. v1.7.0–v1.7.1 Redesigned Grammar Card (chunks + key expressions w/ 1-click save + core grammar formulas + 0.75x audio + wide 2-column frosted UI + Japanese-only wordByWord)
+// 31. v1.8.0 Editorial Magazine + Interactive Colored Underlines + X-Ray Core Toggle + Frosted Spotlight + Japanese-only wordByWord
 const swCode31 = fs.readFileSync(path.join(ROOT, 'background/service-worker.js'), 'utf8');
 const overlayCode31 = fs.readFileSync(path.join(ROOT, 'content/overlay.js'), 'utf8');
 assert.ok(
   swCode31.includes('function isJapaneseSentence(') &&
     swCode31.includes('async function handleAnalyzeGrammar') &&
-    swCode31.includes('chunks') &&
-    swCode31.includes('expressions') &&
-    swCode31.includes('structures') &&
+    swCode31.includes('coreSummary') &&
+    swCode31.includes('coachTip') &&
+    swCode31.includes('paraphrases') &&
+    swCode31.includes('speakAlong') &&
     swCode31.includes('isJapanese && Array.isArray(ai.wordByWord)'),
-  'service-worker.js handleAnalyzeGrammar must emit chunks/expressions/structures and restrict wordByWord to Japanese sentences'
+  'service-worker.js handleAnalyzeGrammar must emit spans/coreSummary/coachTip/paraphrases/speakAlong and restrict wordByWord to Japanese sentences'
 );
 assert.ok(
   overlayCode31.includes('.lg-popover.is-grammar') &&
-    overlayCode31.includes('.lg-chunk-card') &&
-    overlayCode31.includes('.lg-expr-save') &&
-    overlayCode31.includes('.lg-rule-card') &&
+    overlayCode31.includes('.lg-gr-span.type-core') &&
+    overlayCode31.includes('.lg-gr-xray-btn') &&
+    overlayCode31.includes('.lg-gr-inline-speak') &&
+    overlayCode31.includes('.lg-gr-spotlight') &&
+    overlayCode31.includes('.lg-gr-row-label.sky') &&
+    overlayCode31.includes('.lg-gr-row-label.violet') &&
+    overlayCode31.includes('.lg-gr-row-label.amber') &&
+    overlayCode31.includes('.lg-gr-row-label.emerald') &&
     overlayCode31.includes('.lg-jp-token') &&
+    overlayCode31.includes('activeGrammarStepper') &&
+    overlayCode31.includes('grammarHoverTimer') &&
     overlayCode31.includes('g.isJapanese && Array.isArray(g.wordByWord)') &&
     overlayCode31.includes('const grammarCache = new Map()') &&
-    overlayCode31.includes("'0.75x'") &&
     overlayCode31.includes("ui.popover.classList.remove('hidden', 'is-grammar')"),
-  'overlay.js must implement wide 2-column frosted Grammar Card, clickable chunks, 1-click expression save, core grammar formulas, Japanese-only wordByWord chips, 0.75x slow speech, grammarCache, and clean popover width reset'
+  'overlay.js must implement v1.8.0 editorial magazine flow, colored underlines with 90ms hover intent, inline speaker, X-Ray toggle, frosted spotlight stepper, colored left labels, keyboard arrows, and Japanese-only wordByWord'
 );
 
-// 32. v1.7.1 Behavioral check for isJapaneseSentence detection (kana, ja+kanji vs English/Korean/Chinese)
+// 32. v1.7.1–v1.8.0 Behavioral check for isJapaneseSentence detection (kana, ja+kanji vs English/Korean/Chinese)
 const isJaMatch = swCode31.match(/function isJapaneseSentence[\s\S]*?\n\}/);
 assert.ok(isJaMatch, 'isJapaneseSentence helper must exist in service-worker.js');
 const isJapaneseSentenceFn = new Function(`return (${isJaMatch[0]});`)();
@@ -922,7 +929,24 @@ assert.equal(isJapaneseSentenceFn('大丈夫', 'zh-TW'), false, 'Chinese kanji p
 assert.equal(isJapaneseSentenceFn('I had no idea you were coming.', 'en'), false, 'English sentence must not trigger Japanese wordByWord');
 assert.equal(isJapaneseSentenceFn('정말 감사합니다.', 'ko'), false, 'Korean sentence must not trigger Japanese wordByWord');
 
-console.log('✅ All 32 CueTap v1.7.1 store-release verification suites passed!');
+// 33. v1.8.0 Behavioral check for buildSentenceSpanSegments (faithful substring alignment & fallback)
+const segMatch = overlayCode31.match(/  function buildSentenceSpanSegments[\s\S]*?\n  \}/);
+assert.ok(segMatch, 'buildSentenceSpanSegments helper must exist in overlay.js');
+const buildSegmentsFn = new Function(`return (${segMatch[0]});`)();
+const aligned = buildSegmentsFn("I'm not gonna lie, it slipped my mind.", [
+  { text: "I'm not gonna lie,", type: 'expr' },
+  { text: 'it slipped my mind.', type: 'core' }
+]);
+assert.equal(aligned.map((s) => s.text).join(''), "I'm not gonna lie, it slipped my mind.", 'Aligned segments must faithfully reconstruct the original sentence including spaces');
+assert.equal(aligned.filter((s) => s.spanIndex >= 0).length, 2, 'Aligned segments must preserve span indices');
+const jaAligned = buildSegmentsFn('実は昨日からずっと気になってたんだけど、聞いてもいい？', [
+  { text: '実は昨日から', type: 'mod' },
+  { text: 'ずっと気になってたんだけど、', type: 'expr' },
+  { text: '聞いてもいい？', type: 'core' }
+]);
+assert.equal(jaAligned.map((s) => s.text).join(''), '実は昨日からずっと気になってたんだけど、聞いてもいい？', 'Japanese segments must concatenate with zero injected spaces');
+
+console.log('✅ All 33 CueTap v1.8.0 store-release verification suites passed!');
 
 
 
