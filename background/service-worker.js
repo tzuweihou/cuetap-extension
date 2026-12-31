@@ -709,24 +709,69 @@ async function handleAnalyzeGrammar(payload) {
 
   if (hasAI) {
     try {
-      const prompt = `Analyze the grammar and structure of this subtitle line for a language learner.
+      const prompt = `You are a concise, practical movie/video language coach. Analyze this subtitle line for a learner.
 Sentence: "${sentence}"
-Target explanation language: ${targetLang}.
-Return strict JSON:
+Explanation language: ${targetLang}.
+Rules:
+1. "chunks": Split the sentence into 2–4 contiguous meaning/clause chunks (NEVER word-by-word!). Each chunk has "text" (exact substring), "role" (one of "core", "clause", "phrase", "modifier"), "roleLabel" (2–4 chars in ${targetLang}, e.g. 主幹/條件/片語/修飾), and "gloss" (very short literal meaning in ${targetLang}).
+2. "expressions": Extract 0–3 high-value idioms, phrasal verbs, collocations, or spoken expressions worth memorizing. NEVER include basic stop words (e.g. "the", "is", "and", "you"). Return [] if none.
+3. "structures": Extract 1–2 most useful reusable grammar patterns/formulas with plain, jargon-free 1-sentence explanations.
+Return strict JSON only:
 {
-  "translation": "natural translation in ${targetLang}",
-  "summary": "1 short sentence describing the tone/pragmatic nuance in ${targetLang}",
-  "wordByWord": [{"word": "token", "reading": "optional reading/phonetic", "meaning": "short gloss in ${targetLang}"}],
-  "structures": [{"pattern": "grammar pattern", "level": "CEFR/JLPT/TOPIK/HSK level", "title": "short name in ${targetLang}", "explanation": "clear explanation in ${targetLang}"}]
+  "translation": "natural idiomatic translation in ${targetLang}",
+  "level": "overall CEFR/JLPT/TOPIK/HSK level e.g. B1 or N3",
+  "chunks": [{"text": "chunk substring", "role": "core", "roleLabel": "主幹", "gloss": "short meaning"}],
+  "expressions": [{"phrase": "reusable phrase/idiom", "meaning": "concise meaning in ${targetLang}", "note": "optional 1 short usage tip in ${targetLang}"}],
+  "structures": [{"pattern": "reusable formula", "level": "CEFR/JLPT/TOPIK/HSK", "title": "short plain name in ${targetLang}", "explanation": "1 concise sentence in ${targetLang}"}]
 }`;
       const ai = await callAIJson(prompt, settings);
-      if (ai && (ai.translation || ai.structures)) {
-        return { ...ai, aiPowered: true };
+      if (ai && (ai.translation || ai.chunks || ai.expressions || ai.structures)) {
+        const validRoles = new Set(['core', 'clause', 'phrase', 'modifier']);
+        const chunks = Array.isArray(ai.chunks)
+          ? ai.chunks
+              .filter((c) => c && String(c.text || '').trim())
+              .slice(0, 5)
+              .map((c) => ({
+                text: String(c.text).trim(),
+                role: validRoles.has(String(c.role || '').toLowerCase()) ? String(c.role).toLowerCase() : 'core',
+                roleLabel: String(c.roleLabel || '').trim().slice(0, 12),
+                gloss: String(c.gloss || '').trim().slice(0, 48)
+              }))
+          : [];
+        const expressions = Array.isArray(ai.expressions)
+          ? ai.expressions
+              .filter((e) => e && String(e.phrase || '').trim() && String(e.meaning || '').trim())
+              .slice(0, 3)
+              .map((e) => ({
+                phrase: String(e.phrase).trim(),
+                meaning: String(e.meaning).trim(),
+                note: String(e.note || '').trim()
+              }))
+          : [];
+        const structures = Array.isArray(ai.structures)
+          ? ai.structures
+              .filter((s) => s && (s.pattern || s.title || s.explanation))
+              .slice(0, 2)
+              .map((s) => ({
+                pattern: String(s.pattern || '').trim(),
+                level: String(s.level || '').trim(),
+                title: String(s.title || '').trim(),
+                explanation: String(s.explanation || '').trim()
+              }))
+          : [];
+        return {
+          aiPowered: true,
+          translation: String(ai.translation || '').trim(),
+          level: String(ai.level || '').trim(),
+          chunks,
+          expressions,
+          structures
+        };
       }
     } catch (err) {
       return {
         aiPowered: false,
-        error: `AI 文法解析失敗：${err.message}`
+        error: `AI 句子解析失敗：${err.message}`
       };
     }
   }
@@ -738,9 +783,11 @@ Return strict JSON:
   return {
     aiPowered: false,
     translation: trans.translated || '',
-    summary: '目前使用免費翻譯模式。於側欄「設定」填入 Gemini / OpenAI API Key 或啟用 Chrome 內建 AI，即可解鎖完整逐詞拆解與文法等級標註。',
-    wordByWord: [],
-    structures: []
+    level: '',
+    chunks: [],
+    expressions: [],
+    structures: [],
+    freeHint: '目前為免費翻譯模式。於側欄「AI 設定」填入免費 Groq 或 Gemini API Key，即可解鎖彩色意群切分、必學道地片語收卡與核心句型公式。'
   };
 }
 

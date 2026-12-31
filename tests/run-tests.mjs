@@ -198,7 +198,7 @@ assert.ok(spCode.includes('renderedCueNodes'), 'Side panel must incrementally pa
 assert.ok(spCode.includes('EXPORT_BACKUP') && spCode.includes('IMPORT_BACKUP'), 'Side panel must expose JSON backup/restore');
 assert.ok(spCode.includes('ALIGN_TO_CUE') && spCode.includes('RUN_AUTO_SYNC'), 'Side panel must expose Auto-Sync and per-cue align controls');
 assert.ok(overlayCode.includes('scheduleVideoScan') && overlayCode.includes('scheduleDomScan'), 'Overlay observers must be throttled');
-assert.ok(overlayCode.includes('pauseVideoForHover') && overlayCode.includes('createGrammarSentenceRow'), 'Overlay must support hover-pause and grammar sentence TTS');
+assert.ok(overlayCode.includes('pauseVideoForHover') && overlayCode.includes('buildGrammarHeader'), 'Overlay must support hover-pause and grammar sentence TTS');
 
 // 13. Verify 5-language _locales JSON integrity & store length limits
 const locales = ['zh_TW', 'en', 'ja', 'ko', 'zh_CN'];
@@ -886,7 +886,30 @@ assert.ok(
   'Web Fullscreen must expand YouTube .html5-video-container and any zero-height video wrappers to prevent black screen'
 );
 
-console.log('✅ All 30 CueTap v1.6.9 store-release verification suites passed!');
+// 31. v1.7.0 Redesigned Grammar Card (chunks + key expressions w/ 1-click save + core grammar formulas + 0.75x audio + wide 2-column frosted UI)
+const swCode31 = fs.readFileSync(path.join(ROOT, 'background/service-worker.js'), 'utf8');
+const overlayCode31 = fs.readFileSync(path.join(ROOT, 'content/overlay.js'), 'utf8');
+assert.ok(
+  swCode31.includes('async function handleAnalyzeGrammar') &&
+    swCode31.includes('chunks') &&
+    swCode31.includes('expressions') &&
+    swCode31.includes('structures') &&
+    !swCode31.includes('wordByWord'),
+  'service-worker.js handleAnalyzeGrammar must emit chunks/expressions/structures and remove redundant wordByWord'
+);
+assert.ok(
+  overlayCode31.includes('.lg-popover.is-grammar') &&
+    overlayCode31.includes('.lg-chunk-card') &&
+    overlayCode31.includes('.lg-expr-save') &&
+    overlayCode31.includes('.lg-rule-card') &&
+    overlayCode31.includes('const grammarCache = new Map()') &&
+    overlayCode31.includes("'0.75x'") &&
+    overlayCode31.includes("ui.popover.classList.remove('hidden', 'is-grammar')") &&
+    !overlayCode31.includes('wordByWord'),
+  'overlay.js must implement wide 2-column frosted Grammar Card, clickable chunks, 1-click expression save, core grammar formulas, 0.75x slow speech, grammarCache, and clean popover width reset'
+);
+
+console.log('✅ All 31 CueTap v1.7.0 store-release verification suites passed!');
 
 
 

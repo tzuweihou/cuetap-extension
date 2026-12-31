@@ -203,6 +203,7 @@
   let translationQueue = new Set();
   let translateFlushTimer = null;
   const glossCache = new Map();
+  const grammarCache = new Map();
   const furiganaMap = new Map();
   const furiganaInFlight = new Set();
 
@@ -278,7 +279,7 @@
     return el;
   }
 
-  function speakText(text, langHint) {
+  function speakText(text, langHint, rate = 0.92) {
     if (!text || typeof speechSynthesis === 'undefined') return;
     try {
       speechSynthesis.cancel();
@@ -298,7 +299,7 @@
         th: 'th-TH'
       };
       utter.lang = langMap[lang] || lang || 'en-US';
-      utter.rate = 0.92;
+      utter.rate = Number.isFinite(rate) && rate >= 0.4 && rate <= 1.5 ? rate : 0.92;
       speechSynthesis.speak(utter);
     } catch {
       // Ignore speech synthesis errors
@@ -2021,6 +2022,263 @@
         animation: lgPopIn 0.2s cubic-bezier(0.16, 1, 0.3, 1);
       }
       .lg-popover.hidden { display: none; }
+      .lg-popover.is-grammar {
+        width: min(556px, 90vw);
+        max-height: 68vh;
+        padding: 15px 18px 16px;
+        background: linear-gradient(155deg, rgba(18, 28, 48, 0.78) 0%, rgba(9, 14, 26, 0.72) 100%);
+      }
+
+      /* Redesigned Wide 2-Column Grammar Card */
+      .lg-gr-hero {
+        background: rgba(8, 13, 24, 0.44);
+        border: 1px solid rgba(255, 255, 255, 0.11);
+        border-radius: 14px;
+        padding: 11px 12px;
+        margin-bottom: 11px;
+      }
+      .lg-chunk-flow {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 7px;
+        align-items: stretch;
+      }
+      .lg-chunk-card {
+        appearance: none;
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 4px;
+        padding: 7px 10px;
+        border-radius: 11px;
+        border: 1px solid rgba(125, 211, 252, 0.34);
+        background: rgba(56, 189, 248, 0.13);
+        color: #f8fafc;
+        text-align: left;
+        cursor: pointer;
+        max-width: 100%;
+        transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease;
+      }
+      .lg-chunk-card:hover {
+        transform: translateY(-1px);
+        background: rgba(56, 189, 248, 0.21);
+      }
+      .lg-chunk-card[data-role="clause"] {
+        background: rgba(167, 139, 250, 0.13);
+        border-color: rgba(196, 181, 253, 0.36);
+      }
+      .lg-chunk-card[data-role="clause"]:hover {
+        background: rgba(167, 139, 250, 0.22);
+      }
+      .lg-chunk-card[data-role="phrase"] {
+        background: rgba(251, 191, 36, 0.13);
+        border-color: rgba(253, 230, 138, 0.36);
+      }
+      .lg-chunk-card[data-role="phrase"]:hover {
+        background: rgba(251, 191, 36, 0.22);
+      }
+      .lg-chunk-card[data-role="modifier"] {
+        background: rgba(52, 211, 153, 0.12);
+        border-color: rgba(110, 231, 183, 0.34);
+      }
+      .lg-chunk-card[data-role="modifier"]:hover {
+        background: rgba(52, 211, 153, 0.2);
+      }
+      .lg-chunk-text {
+        font-size: 13.5px;
+        font-weight: 650;
+        color: #ffffff;
+        line-height: 1.35;
+        letter-spacing: 0.01em;
+      }
+      .lg-chunk-meta {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 5px;
+        font-size: 11px;
+        line-height: 1.3;
+      }
+      .lg-chunk-role {
+        font-weight: 700;
+        padding: 1px 5px;
+        border-radius: 5px;
+        background: rgba(255, 255, 255, 0.11);
+        color: #7dd3fc;
+      }
+      .lg-chunk-card[data-role="clause"] .lg-chunk-role { color: #c4b5fd; }
+      .lg-chunk-card[data-role="phrase"] .lg-chunk-role { color: #fde68a; }
+      .lg-chunk-card[data-role="modifier"] .lg-chunk-role { color: #6ee7b7; }
+      .lg-chunk-gloss {
+        color: rgba(226, 232, 240, 0.86);
+      }
+      .lg-gr-plain-sentence {
+        font-size: 14.5px;
+        font-weight: 600;
+        color: #ffffff;
+        line-height: 1.48;
+        word-break: break-word;
+      }
+      .lg-gr-trans {
+        margin-top: 9px;
+        padding-left: 9px;
+        border-left: 2.5px solid rgba(125, 211, 252, 0.72);
+        font-size: 13.5px;
+        font-weight: 600;
+        color: #bae6fd;
+        line-height: 1.45;
+      }
+      .lg-gr-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+      }
+      .lg-gr-grid.single-col {
+        grid-template-columns: 1fr;
+      }
+      @media (max-width: 520px) {
+        .lg-gr-grid { grid-template-columns: 1fr; }
+      }
+      .lg-gr-col {
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+        min-width: 0;
+      }
+      .lg-gr-col-title {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        color: rgba(226, 232, 240, 0.78);
+      }
+      .lg-gr-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        flex-shrink: 0;
+      }
+      .lg-gr-dot.amber { background: #fbbf24; box-shadow: 0 0 0 3px rgba(251, 191, 36, 0.18); }
+      .lg-gr-dot.blue { background: #60a5fa; box-shadow: 0 0 0 3px rgba(96, 165, 250, 0.18); }
+      .lg-expr-card {
+        background: rgba(255, 255, 255, 0.065);
+        border: 1px solid rgba(253, 230, 138, 0.2);
+        border-radius: 12px;
+        padding: 9px 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .lg-expr-head {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 6px;
+      }
+      .lg-expr-phrase {
+        appearance: none;
+        background: transparent;
+        border: none;
+        padding: 0;
+        color: #fde68a;
+        font-size: 13px;
+        font-weight: 700;
+        line-height: 1.35;
+        text-align: left;
+        cursor: pointer;
+      }
+      .lg-expr-phrase:hover {
+        text-decoration: underline;
+        color: #fef3c7;
+      }
+      .lg-expr-save {
+        appearance: none;
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        padding: 2px 7px;
+        border-radius: 999px;
+        border: 1px solid rgba(138, 180, 248, 0.4);
+        background: rgba(66, 133, 244, 0.22);
+        color: #e8f0fe;
+        font-size: 10.5px;
+        font-weight: 600;
+        cursor: pointer;
+        white-space: nowrap;
+        flex-shrink: 0;
+        transition: background 0.15s ease, border-color 0.15s ease;
+      }
+      .lg-expr-save:hover {
+        background: rgba(66, 133, 244, 0.36);
+      }
+      .lg-expr-save.is-saved {
+        background: rgba(52, 168, 83, 0.22);
+        border-color: rgba(129, 201, 149, 0.45);
+        color: #ceead6;
+      }
+      .lg-expr-meaning {
+        font-size: 12.5px;
+        font-weight: 500;
+        color: #f8fafc;
+        line-height: 1.4;
+      }
+      .lg-expr-note {
+        font-size: 11.5px;
+        color: rgba(203, 213, 225, 0.76);
+        line-height: 1.4;
+      }
+      .lg-rule-card {
+        background: rgba(255, 255, 255, 0.065);
+        border: 1px solid rgba(147, 197, 253, 0.22);
+        border-left: 3px solid #60a5fa;
+        border-radius: 12px;
+        padding: 9px 11px;
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+      }
+      .lg-rule-top {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 5px;
+      }
+      .lg-rule-formula {
+        display: inline-block;
+        padding: 2px 7px;
+        border-radius: 6px;
+        background: rgba(66, 133, 244, 0.2);
+        border: 1px solid rgba(147, 197, 253, 0.3);
+        color: #e0f2fe;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 11.5px;
+        font-weight: 600;
+        line-height: 1.35;
+        word-break: break-word;
+      }
+      .lg-rule-title {
+        font-size: 12.5px;
+        font-weight: 700;
+        color: #ffffff;
+        line-height: 1.35;
+      }
+      .lg-rule-exp {
+        font-size: 12px;
+        color: rgba(226, 232, 240, 0.88);
+        line-height: 1.48;
+      }
+      .lg-gr-free-card {
+        margin-top: 8px;
+        padding: 9px 12px;
+        border-radius: 11px;
+        background: rgba(66, 133, 244, 0.14);
+        border: 1px solid rgba(138, 180, 248, 0.28);
+        font-size: 12px;
+        color: #d2e3fc;
+        line-height: 1.5;
+      }
 
       .lg-pop-header {
         display: flex;
@@ -3848,6 +4106,7 @@
   function closePopover() {
     if (!ui?.popover) return;
     ui.popover.classList.add('hidden');
+    ui.popover.classList.remove('is-grammar');
     ui.container.classList.remove('pinned-bar');
     ui.container.classList.remove('bar-visible');
     popoverPauseGuardUntil = 0;
@@ -3864,7 +4123,7 @@
       ui.moreBtn?.classList.remove('active');
     }
     pauseVideoForPopover();
-    ui.popover.classList.remove('hidden');
+    ui.popover.classList.remove('hidden', 'is-grammar');
     ui.container.classList.add('pinned-bar');
     clearEl(ui.popover);
 
@@ -4011,21 +4270,178 @@
     }
   }
 
-  function createGrammarSentenceRow(sentence) {
-    const row = createEl('div', 'lg-grammar-sentence-row');
-    row.appendChild(createEl('div', 'lg-grammar-sentence-text', sentence));
-    const speakBtn = createEl('button', 'lg-icon-btn icon-only');
-    speakBtn.type = 'button';
-    speakBtn.title = '朗讀整句';
-    speakBtn.setAttribute('aria-label', '朗讀整句');
-    speakBtn.appendChild(createSvgIcon('volume', 14));
-    speakBtn.addEventListener('click', () => {
-      const track = getActiveTrack();
-      const langHint = settings.sourceLang !== 'auto' ? settings.sourceLang : track?.lang || 'auto';
-      speakText(sentence, langHint);
-    });
-    row.appendChild(speakBtn);
-    return row;
+  function getGrammarLangHint() {
+    const track = getActiveTrack();
+    return settings.sourceLang !== 'auto' ? settings.sourceLang : track?.lang || 'auto';
+  }
+
+  function buildGrammarHeader(sentence, level = '', aiPowered = false) {
+    const header = createEl('div', 'lg-pop-header');
+    const titleWrap = createEl('div', 'lg-pop-word-wrap');
+    titleWrap.append(createSvgIcon('sparkles', 15), createEl('span', 'lg-pop-word', '句子文法解析'));
+    if (level) titleWrap.appendChild(createEl('span', 'lg-badge', level));
+    if (aiPowered) titleWrap.appendChild(createEl('span', 'lg-badge lg-badge-ai', 'AI 解析'));
+
+    const actions = createEl('div', 'lg-pop-actions');
+    const langHint = getGrammarLangHint();
+
+    const speakNormalBtn = createEl('button', 'lg-icon-btn icon-only');
+    speakNormalBtn.type = 'button';
+    speakNormalBtn.title = '原速朗讀整句';
+    speakNormalBtn.setAttribute('aria-label', '原速朗讀整句');
+    speakNormalBtn.appendChild(createSvgIcon('volume', 13));
+    speakNormalBtn.addEventListener('click', () => speakText(sentence, langHint, 0.92));
+
+    const speakSlowBtn = createEl('button', 'lg-icon-btn', '0.75x');
+    speakSlowBtn.type = 'button';
+    speakSlowBtn.title = '慢速朗讀整句（0.75x）';
+    speakSlowBtn.setAttribute('aria-label', '慢速朗讀整句');
+    speakSlowBtn.addEventListener('click', () => speakText(sentence, langHint, 0.72));
+
+    const closeBtn = createEl('button', 'lg-icon-btn icon-only');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', '關閉');
+    closeBtn.appendChild(createSvgIcon('close', 13));
+    closeBtn.addEventListener('click', closePopover);
+
+    actions.append(speakNormalBtn, speakSlowBtn, closeBtn);
+    header.append(titleWrap, actions);
+    return header;
+  }
+
+  function renderGrammarCardContent(sentence, g) {
+    clearEl(ui.popover);
+    ui.popover.appendChild(buildGrammarHeader(sentence, g.level || '', Boolean(g.aiPowered)));
+
+    const langHint = getGrammarLangHint();
+    const hero = createEl('div', 'lg-gr-hero');
+
+    const chunks = Array.isArray(g.chunks) ? g.chunks.filter((c) => c && c.text) : [];
+    if (chunks.length) {
+      const flow = createEl('div', 'lg-chunk-flow');
+      for (const ch of chunks) {
+        const card = createEl('button', 'lg-chunk-card');
+        card.type = 'button';
+        card.dataset.role = ch.role || 'core';
+        card.title = '點擊朗讀此意群';
+        card.appendChild(createEl('span', 'lg-chunk-text', ch.text));
+        if (ch.roleLabel || ch.gloss) {
+          const meta = createEl('span', 'lg-chunk-meta');
+          if (ch.roleLabel) meta.appendChild(createEl('span', 'lg-chunk-role', ch.roleLabel));
+          if (ch.gloss) meta.appendChild(createEl('span', 'lg-chunk-gloss', ch.gloss));
+          card.appendChild(meta);
+        }
+        card.addEventListener('click', () => speakText(ch.text, langHint, 0.88));
+        flow.appendChild(card);
+      }
+      hero.appendChild(flow);
+    } else {
+      hero.appendChild(createEl('div', 'lg-gr-plain-sentence', sentence));
+    }
+
+    if (g.translation) {
+      hero.appendChild(createEl('div', 'lg-gr-trans', g.translation));
+    }
+    ui.popover.appendChild(hero);
+
+    const expressions = Array.isArray(g.expressions) ? g.expressions.filter((e) => e && e.phrase) : [];
+    const structures = Array.isArray(g.structures)
+      ? g.structures.filter((s) => s && (s.pattern || s.title || s.explanation))
+      : [];
+
+    if (expressions.length || structures.length) {
+      const grid = createEl('div', `lg-gr-grid${expressions.length && structures.length ? '' : ' single-col'}`);
+
+      if (expressions.length) {
+        const exprCol = createEl('div', 'lg-gr-col');
+        const colHead = createEl('div', 'lg-gr-col-title');
+        colHead.append(createEl('span', 'lg-gr-dot amber'), document.createTextNode('必學道地表達'));
+        exprCol.appendChild(colHead);
+
+        for (const ex of expressions) {
+          const card = createEl('div', 'lg-expr-card');
+          const head = createEl('div', 'lg-expr-head');
+
+          const phraseBtn = createEl('button', 'lg-expr-phrase', ex.phrase);
+          phraseBtn.type = 'button';
+          phraseBtn.title = '點擊朗讀片語';
+          phraseBtn.addEventListener('click', () => speakText(ex.phrase, langHint, 0.9));
+
+          const normalizedPhrase = ex.phrase.toLowerCase().trim();
+          const alreadySaved = savedWordsSet.has(normalizedPhrase);
+          const saveBtn = createEl('button', `lg-expr-save${alreadySaved ? ' is-saved' : ''}`);
+          saveBtn.type = 'button';
+          const setSaveState = (saved) => {
+            clearEl(saveBtn);
+            saveBtn.classList.toggle('is-saved', saved);
+            saveBtn.append(
+              createSvgIcon(saved ? 'bookmarkCheck' : 'bookmarkPlus', 11),
+              document.createTextNode(saved ? '已存' : '存卡')
+            );
+          };
+          setSaveState(alreadySaved);
+          saveBtn.addEventListener('click', async () => {
+            const thumb = captureVideoThumbnail(activeVideo);
+            const saveResp = await sendRuntimeMessage({
+              type: 'SAVE_VOCAB',
+              payload: {
+                word: ex.phrase,
+                meaning: ex.meaning || '',
+                phonetic: '',
+                sentence,
+                translation: g.translation || translationMap.get(sentence) || '',
+                thumbnail: thumb,
+                videoTitle: document.title || '',
+                videoUrl: window.location.href
+              }
+            });
+            if (saveResp?.ok) {
+              savedWordsSet.add(normalizedPhrase);
+              setSaveState(true);
+              showHudToast(`已收藏片語「${ex.phrase}」✓`);
+            }
+          });
+
+          head.append(phraseBtn, saveBtn);
+          card.appendChild(head);
+          if (ex.meaning) card.appendChild(createEl('div', 'lg-expr-meaning', ex.meaning));
+          if (ex.note) card.appendChild(createEl('div', 'lg-expr-note', ex.note));
+          exprCol.appendChild(card);
+        }
+        grid.appendChild(exprCol);
+      }
+
+      if (structures.length) {
+        const ruleCol = createEl('div', 'lg-gr-col');
+        const colHead = createEl('div', 'lg-gr-col-title');
+        colHead.append(createEl('span', 'lg-gr-dot blue'), document.createTextNode('核心文法公式'));
+        ruleCol.appendChild(colHead);
+
+        for (const st of structures) {
+          const card = createEl('div', 'lg-rule-card');
+          if (st.pattern || st.level) {
+            const top = createEl('div', 'lg-rule-top');
+            if (st.pattern) top.appendChild(createEl('span', 'lg-rule-formula', st.pattern));
+            if (st.level) top.appendChild(createEl('span', 'lg-badge', st.level));
+            card.appendChild(top);
+          }
+          if (st.title && st.title !== st.pattern) {
+            card.appendChild(createEl('div', 'lg-rule-title', st.title));
+          }
+          if (st.explanation) {
+            card.appendChild(createEl('div', 'lg-rule-exp', st.explanation));
+          }
+          ruleCol.appendChild(card);
+        }
+        grid.appendChild(ruleCol);
+      }
+
+      ui.popover.appendChild(grid);
+    }
+
+    if (!g.aiPowered && g.freeHint) {
+      ui.popover.appendChild(createEl('div', 'lg-gr-free-card', g.freeHint));
+    }
   }
 
   async function openGrammarPopover(sentence) {
@@ -4036,73 +4452,44 @@
     }
     pauseVideoForPopover();
     ui.popover.classList.remove('hidden');
+    ui.popover.classList.add('is-grammar');
     ui.container.classList.add('pinned-bar');
+
+    const cacheKey = `${settings.aiProvider || 'free'}|${settings.targetLang || 'zh-TW'}|${sentence}`;
+    const cached = grammarCache.get(cacheKey);
+    if (cached) {
+      renderGrammarCardContent(sentence, cached);
+      return;
+    }
+
     clearEl(ui.popover);
-
-    const header = createEl('div', 'lg-pop-header');
-    const titleWrap = createEl('div', 'lg-pop-word-wrap');
-    titleWrap.append(createSvgIcon('sparkles', 15), createEl('span', 'lg-pop-word', '句子文法解析'));
-    const closeBtn = createEl('button', 'lg-icon-btn icon-only');
-    closeBtn.type = 'button';
-    closeBtn.setAttribute('aria-label', '關閉');
-    closeBtn.appendChild(createSvgIcon('close', 13));
-    closeBtn.addEventListener('click', closePopover);
-    header.append(titleWrap, closeBtn);
-
-    const sentenceRow = createGrammarSentenceRow(sentence);
-    ui.popover.append(header, sentenceRow, createSkeletonLoader());
+    const loadingHero = createEl('div', 'lg-gr-hero');
+    loadingHero.appendChild(createEl('div', 'lg-gr-plain-sentence', sentence));
+    ui.popover.append(buildGrammarHeader(sentence), loadingHero, createSkeletonLoader());
 
     const resp = await sendRuntimeMessage({
       type: 'ANALYZE_GRAMMAR',
       payload: { sentence }
     });
 
-    clearEl(ui.popover);
-    ui.popover.appendChild(header);
-    ui.popover.appendChild(sentenceRow);
-
     if (!resp?.ok || !resp.result || resp.result.error) {
-      ui.popover.appendChild(
-        createEl('div', 'lg-pop-note', resp?.result?.error || resp?.error || '文法解析失敗')
+      clearEl(ui.popover);
+      ui.popover.append(
+        buildGrammarHeader(sentence),
+        loadingHero,
+        createEl('div', 'lg-pop-note', resp?.result?.error || resp?.error || '句子解析失敗')
       );
       return;
     }
 
-    const g = resp.result;
-    if (g.translation) {
-      ui.popover.appendChild(createEl('div', 'lg-pop-meaning', g.translation));
-    }
-    if (g.summary) {
-      ui.popover.appendChild(createEl('div', 'lg-pop-note', g.summary));
-    }
-
-    if (Array.isArray(g.wordByWord) && g.wordByWord.length) {
-      ui.popover.appendChild(createEl('div', 'lg-pop-section-title', '逐詞拆解'));
-      const chips = createEl('div', 'lg-word-chips');
-      for (const w of g.wordByWord) {
-        const chip = createEl('span', 'lg-chip', w.word || '');
-        if (w.reading) chip.appendChild(createEl('span', 'lg-chip-sub', `(${w.reading})`));
-        if (w.meaning) chip.appendChild(createEl('span', 'lg-chip-sub', `· ${w.meaning}`));
-        chips.appendChild(chip);
-      }
-      ui.popover.appendChild(chips);
-    }
-
-    if (Array.isArray(g.structures) && g.structures.length) {
-      ui.popover.appendChild(createEl('div', 'lg-pop-section-title', '語法結構'));
-      for (const st of g.structures) {
-        const block = createEl('div', 'lg-grammar-block');
-        const head = createEl('div', 'lg-grammar-head');
-        head.appendChild(createEl('span', '', st.pattern || st.title || ''));
-        if (st.level) head.appendChild(createEl('span', 'lg-badge', st.level));
-        if (st.title && st.pattern && st.title !== st.pattern) {
-          head.appendChild(createEl('span', 'lg-pop-phonetic', st.title));
-        }
-        block.appendChild(head);
-        block.appendChild(createEl('div', 'lg-dict-item', st.explanation || ''));
-        ui.popover.appendChild(block);
+    if (resp.result.aiPowered) {
+      grammarCache.set(cacheKey, resp.result);
+      if (grammarCache.size > 60) {
+        const oldest = grammarCache.keys().next().value;
+        grammarCache.delete(oldest);
       }
     }
+    renderGrammarCardContent(sentence, resp.result);
   }
 
   // --- Download Bilingual Subtitles ---
@@ -4478,6 +4865,10 @@
 
     if (message.type === 'SETTINGS_CHANGED' && message.settings) {
       const targetChanged = message.settings.targetLang !== settings.targetLang;
+      const aiChanged =
+        message.settings.aiProvider !== settings.aiProvider ||
+        message.settings.aiModel !== settings.aiModel ||
+        message.settings.sourceLang !== settings.sourceLang;
       const wasDisabled = siteDisabled;
       settings = { ...DEFAULT_SETTINGS, ...message.settings };
       siteDisabled = isCurrentSiteDisabled(settings.disabledSites);
@@ -4500,6 +4891,9 @@
         scanForVideos();
       }
 
+      if (aiChanged) {
+        grammarCache.clear();
+      }
       if (targetChanged) {
         translationMap.clear();
         transFailState.clear();
@@ -4510,6 +4904,7 @@
         clearTimeout(urgentRetryTimer);
         urgentRetryTimer = null;
         glossCache.clear();
+        grammarCache.clear();
         pretranslateWindow(Math.max(0, lastCueIndex));
       }
       applyOverlaySettings();
