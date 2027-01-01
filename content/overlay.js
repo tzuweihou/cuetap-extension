@@ -1938,6 +1938,22 @@
         align-items: center;
         justify-content: center;
       }
+      .lg-btn.is-syncing {
+        background: rgba(56, 189, 248, 0.28);
+        border-color: rgba(125, 211, 252, 0.72);
+        color: #e0f2fe;
+        animation: lg-sync-pulse 1.25s ease-in-out infinite;
+      }
+      @keyframes lg-sync-pulse {
+        0%, 100% {
+          box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.45);
+          opacity: 1;
+        }
+        50% {
+          box-shadow: 0 0 0 5px rgba(56, 189, 248, 0);
+          opacity: 0.76;
+        }
+      }
 
       /* Micro HUD Feedback Toast (anchored cleanly below top dock) */
       .lg-hud {
@@ -3008,19 +3024,6 @@
     offsetControls.append(offsetMinus, offsetBadge, offsetPlus);
     offsetRow.appendChild(offsetControls);
 
-    const autoSyncRow = createEl('div', 'lg-menu-row');
-    autoSyncRow.appendChild(createEl('span', 'lg-menu-label', '自動矯正'));
-    const autoSyncActions = createEl('div', 'lg-menu-actions');
-
-    const autoSyncBtn = createEl('button', 'lg-btn icon-pill');
-    autoSyncBtn.type = 'button';
-    autoSyncBtn.title = '聽取目前影片聲音 12 秒並自動對齊字幕時間軸';
-    autoSyncBtn.append(createSvgIcon('waveform', 12), document.createTextNode('聽聲自動對軸'));
-    autoSyncBtn.addEventListener('click', () => triggerAutoSyncFromOverlay());
-
-    autoSyncActions.append(autoSyncBtn);
-    autoSyncRow.appendChild(autoSyncActions);
-
     const fileRow = createEl('div', 'lg-menu-row');
     fileRow.appendChild(createEl('span', 'lg-menu-label', '字幕檔案'));
     const fileActions = createEl('div', 'lg-menu-actions');
@@ -3077,9 +3080,9 @@
     fileActions.append(uploadBtn, uploadInput, exportSrtBtn, exportVttBtn);
     fileRow.appendChild(fileActions);
 
-    moreMenu.append(trackRow, offsetRow, autoSyncRow, fileRow);
+    moreMenu.append(trackRow, offsetRow, fileRow);
 
-    // Sleek compact 6-control hover toolbar
+    // Sleek compact 6-control hover toolbar (3 learning pills + 3 utility icons)
     const toolbar = createEl('div', 'lg-toolbar');
 
     const dragHandle = createEl('span', 'lg-drag');
@@ -3106,11 +3109,22 @@
 
     const grammarBtn = createEl('button', 'lg-btn icon-pill');
     grammarBtn.type = 'button';
-    grammarBtn.title = '解析目前這一句台詞的文法結構';
+    grammarBtn.title = '暫停影片並解析目前台詞文法（再點一次關閉並繼續播放）';
     grammarBtn.append(createSvgIcon('sparkles', 12), document.createTextNode('文法'));
+    grammarBtn.addEventListener('pointerdown', () => {
+      const isGrammarOpen =
+        !popover.classList.contains('hidden') && popover.classList.contains('is-grammar');
+      if (!isGrammarOpen && getCurrentOriginalText()) {
+        pauseVideoForPopover({ force: true });
+      }
+    });
     grammarBtn.addEventListener('click', () => {
       moreMenu.classList.add('hidden');
       moreBtn.classList.remove('active');
+      if (!popover.classList.contains('hidden') && popover.classList.contains('is-grammar')) {
+        closePopover();
+        return;
+      }
       const text = getCurrentOriginalText();
       if (text) {
         openGrammarPopover(text);
@@ -3136,6 +3150,17 @@
       toggleWebFullscreen();
     });
 
+    const autoSyncBtn = createEl('button', 'lg-btn icon-only');
+    autoSyncBtn.type = 'button';
+    autoSyncBtn.title = '自動對軸：聽取影片聲音 12 秒並自動對齊字幕時間軸';
+    autoSyncBtn.setAttribute('aria-label', '自動對軸');
+    autoSyncBtn.appendChild(createSvgIcon('waveform', 13));
+    autoSyncBtn.addEventListener('click', () => {
+      moreMenu.classList.add('hidden');
+      moreBtn.classList.remove('active');
+      triggerAutoSyncFromOverlay();
+    });
+
     const moreBtn = createEl('button', 'lg-btn icon-only');
     moreBtn.type = 'button';
     moreBtn.title = '字幕軌、時間軸與匯入匯出';
@@ -3152,7 +3177,7 @@
       if (!opening) scheduleToolbarHide(1200);
     });
 
-    toolbar.append(modeBtn, grammarBtn, transToggleBtn, webFsBtn, moreBtn);
+    toolbar.append(modeBtn, grammarBtn, transToggleBtn, webFsBtn, autoSyncBtn, moreBtn);
     topDock.append(toolbar, moreMenu, hudPill);
 
     // Subtitle box (drag handle sits unobtrusively inside left padding on hover)
@@ -3590,6 +3615,7 @@
       toolbar,
       trackSelect,
       modeBtn,
+      grammarBtn,
       offsetBadge,
       autoSyncBtn,
       transToggleBtn,
@@ -4208,15 +4234,20 @@
   function setAutoSyncButtonState(state, durationSec) {
     autoSyncRunning = state === 'capturing' || state === 'analyzing';
     if (!ui?.autoSyncBtn) return;
-    clearEl(ui.autoSyncBtn);
     ui.autoSyncBtn.disabled = autoSyncRunning;
     ui.autoSyncBtn.classList.toggle('active', autoSyncRunning);
+    ui.autoSyncBtn.classList.toggle('is-syncing', autoSyncRunning);
     if (state === 'capturing') {
-      ui.autoSyncBtn.append(createSvgIcon('waveform', 12), document.createTextNode(`收音中 (${durationSec || 12}s)…`));
+      const label = `自動對軸：收音中 (${durationSec || 12}s)…`;
+      ui.autoSyncBtn.title = label;
+      ui.autoSyncBtn.setAttribute('aria-label', label);
     } else if (state === 'analyzing') {
-      ui.autoSyncBtn.append(createSvgIcon('waveform', 12), document.createTextNode('比對計算中…'));
+      const label = '自動對軸：比對計算中…';
+      ui.autoSyncBtn.title = label;
+      ui.autoSyncBtn.setAttribute('aria-label', label);
     } else {
-      ui.autoSyncBtn.append(createSvgIcon('waveform', 12), document.createTextNode('聽聲自動對軸'));
+      ui.autoSyncBtn.title = '自動對軸：聽取影片聲音 12 秒並自動對齊字幕時間軸';
+      ui.autoSyncBtn.setAttribute('aria-label', '自動對軸');
     }
   }
 
@@ -4877,16 +4908,9 @@
 
   // --- Lookup & Grammar Popover ---
 
-  function pauseVideoForPopover() {
+  function pauseVideoForPopover({ force = false } = {}) {
     clearTimeout(hoverResumeTimer);
     hoverPauseGuardUntil = 0;
-    if (pausedByHover) {
-      pausedByHover = false;
-      pausedByPopover = true;
-      popoverPauseGuardUntil = Date.now() + 350;
-      return;
-    }
-    if (!settings.autoPauseOnWordClick) return;
     if (!activeVideo || !activeVideo.isConnected) {
       activeVideo = findBestVideo();
     }
@@ -4894,6 +4918,20 @@
     if (activeVideo && !videos.includes(activeVideo)) {
       videos.unshift(activeVideo);
     }
+    if (pausedByHover) {
+      for (const v of videos) {
+        if (!v.paused) {
+          v.pause();
+          activeVideo = v;
+        }
+      }
+      if (activeVideo && !activeVideo.paused) activeVideo.pause();
+      pausedByHover = false;
+      pausedByPopover = true;
+      popoverPauseGuardUntil = Date.now() + 350;
+      return;
+    }
+    if (!force && !settings.autoPauseOnWordClick) return;
     let didPause = false;
     for (const v of videos) {
       if (!v.paused) {
@@ -4921,6 +4959,8 @@
     }
     ui.popover.classList.add('hidden');
     ui.popover.classList.remove('is-grammar');
+    delete ui.popover.dataset.grammarSentence;
+    ui.grammarBtn?.classList.remove('active');
     ui.container.classList.remove('pinned-bar');
     ui.container.classList.remove('bar-visible');
     popoverPauseGuardUntil = 0;
@@ -4944,6 +4984,8 @@
     }
     pauseVideoForPopover();
     ui.popover.classList.remove('hidden', 'is-grammar');
+    delete ui.popover.dataset.grammarSentence;
+    ui.grammarBtn?.classList.remove('active');
     ui.container.classList.add('pinned-bar');
     clearEl(ui.popover);
 
@@ -5519,9 +5561,11 @@
       ui.moreMenu.classList.add('hidden');
       ui.moreBtn?.classList.remove('active');
     }
-    pauseVideoForPopover();
+    pauseVideoForPopover({ force: true });
     ui.popover.classList.remove('hidden');
     ui.popover.classList.add('is-grammar');
+    ui.popover.dataset.grammarSentence = sentence;
+    ui.grammarBtn?.classList.add('active');
     ui.container.classList.add('pinned-bar');
 
     const langHint = getGrammarLangHint();

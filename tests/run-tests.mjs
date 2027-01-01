@@ -1668,7 +1668,27 @@ assert.ok(
   'service-worker.js must validate 3 watch modes + 5 display modes and migrate legacy blur watch modes seamlessly'
 );
 
-console.log('✅ All 45 CueTap v1.9.9 security & store-release verification suites passed!');
+// 46. v1.9.10 toolbar Auto-Sync icon placement (between webFsBtn & moreBtn) + Grammar auto-pause & toggle-resume
+assert.ok(
+  overlay44.includes('toolbar.append(modeBtn, grammarBtn, transToggleBtn, webFsBtn, autoSyncBtn, moreBtn);') &&
+    overlay44.includes('moreMenu.append(trackRow, offsetRow, fileRow);') &&
+    !overlay44.includes('const autoSyncRow') &&
+    overlay44.includes('.lg-btn.is-syncing') &&
+    overlay44.includes('@keyframes lg-sync-pulse'),
+  'Auto-Sync must live as an icon-only button on the toolbar between webFsBtn and moreBtn with pulse feedback and no duplicate row in moreMenu'
+);
+assert.ok(
+  overlay44.includes('function pauseVideoForPopover({ force = false } = {})') &&
+    overlay44.includes("if (!force && !settings.autoPauseOnWordClick) return;") &&
+    overlay44.includes("grammarBtn.addEventListener('pointerdown'") &&
+    overlay44.includes('pauseVideoForPopover({ force: true });') &&
+    overlay44.includes("if (!popover.classList.contains('hidden') && popover.classList.contains('is-grammar')) {\n        closePopover();\n        return;\n      }") &&
+    overlay44.includes("ui.grammarBtn?.classList.add('active')") &&
+    overlay44.includes("ui.grammarBtn?.classList.remove('active')"),
+  'Clicking Grammar button must force-pause immediately, highlight active state, and toggle-close + resume playback on second click'
+);
+
+console.log('✅ All 46 CueTap v1.9.10 security & store-release verification suites passed!');
 
 
 
