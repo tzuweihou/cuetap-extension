@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://portaly.cc/cuetap/support"><img src="https://img.shields.io/badge/Portaly-請開發者喝杯咖啡-4285F4?style=for-the-badge&logo=heart&logoColor=fff" alt="Portaly Sponsor"></a>
+  <a href="https://portaly.cc/cuetap/support"><img src="https://img.shields.io/badge/Portaly-請開發者喝杯咖啡-D97706?style=for-the-badge&logo=heart&logoColor=fff" alt="Portaly Sponsor"></a>
   <img src="https://img.shields.io/badge/Manifest-V3-34A853?style=for-the-badge" alt="Manifest V3">
   <img src="https://img.shields.io/badge/Chrome%20%26%20Edge-Ready-0EA5E9?style=for-the-badge" alt="Chrome & Edge">
   <img src="https://img.shields.io/badge/License-MIT-blue?style=for-the-badge" alt="MIT License">
@@ -84,9 +84,14 @@ cuetap-extension/
 
 ## 支持開發 / Sponsor
 
-CueTap 完全免費開源、無廣告。如果你喜歡這個擴充功能，歡迎透過以下方式請開發者喝杯咖啡，支持後續功能更新與維護：
+CueTap 完全免費開源、無廣告。如果你喜歡這個擴充功能，歡迎透過 Portaly 請開發者喝杯咖啡，支持後續功能更新與維護：
 
-- **Portaly 傳送門（支援台灣／國際信用卡、LINE Pay）**：https://portaly.cc/cuetap/support
+<p>
+  <a href="https://portaly.cc/cuetap/support"><img src="https://img.shields.io/badge/Portaly-請開發者喝杯咖啡-D97706?style=for-the-badge&logo=heart&logoColor=fff" alt="在 Portaly 支持 CueTap"></a>
+</p>
+
+- **Portaly 贊助頁（支援台灣／國際信用卡、LINE Pay）**：https://portaly.cc/cuetap/support
+- **Portaly 創作者主頁**：https://portaly.cc/cuetap
 
 ---
 
