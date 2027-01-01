@@ -9,7 +9,7 @@
 <body>
   <header class="header">
     <div class="brand">
-      <img src="../icons/icon-48.png" alt="" width="28" height="28">
+      <img src="../icons/icon-48.png" alt="" width="26" height="26">
       <div>
         <h1>CueTap</h1>
         <p class="sub" data-i18n="popupSubtitle">YouTube 與通用影音雙語字幕</p>
@@ -27,10 +27,16 @@
         <span class="dot" id="status-dot"></span>
         <span id="status-text" class="status-label" data-i18n="statusDetecting">正在偵測目前分頁的影片字幕…</span>
       </div>
-      <div class="site-toggle-row hidden" id="site-toggle-row">
+      <label class="site-toggle-row hidden" id="site-toggle-row" title="切換是否在此網站顯示 CueTap 字幕">
         <span class="site-host" id="site-host-label"></span>
-        <button type="button" class="btn-site-toggle" id="btn-site-toggle">此網站停用</button>
-      </div>
+        <span class="site-switch-wrap">
+          <span class="site-state-label" id="site-state-label">此網站啟用</span>
+          <span class="mini-switch site-switch">
+            <input type="checkbox" id="btn-site-toggle" checked>
+            <span class="mini-slider"></span>
+          </span>
+        </span>
+      </label>
       <div class="status-actions">
         <button type="button" class="btn-primary" id="open-sidepanel">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -39,7 +45,7 @@
           </svg>
           <span data-i18n="openSidePanel">開啟學習中心側欄</span>
         </button>
-        <button type="button" class="btn-sync" id="btn-auto-sync" title="聽取正在播放的影片聲音 10 秒並自動矯正字幕時間軸">
+        <button type="button" class="btn-sync" id="btn-auto-sync" title="聽取正在播放的影片聲音 12 秒並自動矯正字幕時間軸">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M2 12h2"/><path d="M6 8v8"/><path d="M10 4v16"/><path d="M14 7v10"/><path d="M18 9v6"/><path d="M22 12h-2"/>
           </svg>
@@ -49,125 +55,139 @@
       <div class="sync-feedback hidden" id="sync-feedback" aria-live="polite"></div>
     </section>
 
-    <section class="card">
-      <div class="grid-2">
-        <div class="field">
-          <label for="source-lang" data-i18n="sourceLangLabel">影片原語言</label>
-          <select id="source-lang"></select>
-        </div>
-        <div class="field">
-          <label for="target-lang" data-i18n="targetLangLabel">翻譯目標語言</label>
-          <select id="target-lang"></select>
-        </div>
-      </div>
-    </section>
+    <div class="seg-tabs" role="tablist" aria-label="設定分頁">
+      <button type="button" class="seg-tab active" id="tab-btn-controls" role="tab" aria-selected="true" data-tab="controls">播放與模式</button>
+      <button type="button" class="seg-tab" id="tab-btn-appearance" role="tab" aria-selected="false" data-tab="appearance">外觀與偏好</button>
+    </div>
 
-    <section class="card">
-      <div class="section-label" data-i18n="themeSectionLabel">字幕外觀</div>
-      <div class="preview-stage" aria-hidden="true">
-        <div class="preview-box" id="preview-box" data-theme="classic" data-mode="normal">
-          <div class="preview-orig" id="preview-orig">Every frame tells a story.</div>
-          <div class="preview-trans" id="preview-trans">每一幀畫面都在訴說故事。</div>
+    <div class="tab-panel" id="panel-controls" role="tabpanel">
+      <section class="card">
+        <div class="grid-2">
+          <div class="field">
+            <label for="source-lang" data-i18n="sourceLangLabel">影片原語言</label>
+            <select id="source-lang"></select>
+          </div>
+          <div class="field">
+            <label for="target-lang" data-i18n="targetLangLabel">翻譯目標語言</label>
+            <select id="target-lang"></select>
+          </div>
         </div>
-      </div>
-      <div class="pill-group" id="theme-group" role="group" aria-label="字幕外觀"></div>
+      </section>
 
-      <div class="custom-panel hidden" id="custom-theme-panel">
-        <div class="color-row">
-          <label class="color-item">
-            <span>原文</span>
-            <input type="color" id="custom-orig-color" value="#ffffff">
+      <section class="card">
+        <div class="section-label" data-i18n="watchModeLabel">觀看與遮罩練習模式</div>
+        <div class="pill-group cols-3" id="mode-group" role="group" aria-label="觀看模式"></div>
+
+        <div class="toggle-list mt-sm">
+          <label class="toggle-row">
+            <span><span data-i18n="showTranslationLabel">顯示雙語翻譯</span> <kbd class="inline-kbd">E</kbd></span>
+            <span class="mini-switch">
+              <input type="checkbox" id="show-translation">
+              <span class="mini-slider"></span>
+            </span>
           </label>
-          <label class="color-item">
-            <span>譯文</span>
-            <input type="color" id="custom-trans-color" value="#bae6fd">
+          <label class="toggle-row">
+            <span data-i18n="autoPauseHoverLabel">滑鼠移到字幕上自動暫停</span>
+            <span class="mini-switch">
+              <input type="checkbox" id="auto-pause-hover">
+              <span class="mini-slider"></span>
+            </span>
           </label>
-          <label class="color-item">
-            <span>底框</span>
-            <input type="color" id="custom-bg-color" value="#0f172a">
+          <label class="toggle-row">
+            <span data-i18n="autoPauseClickLabel">點擊單字查詞自動暫停</span>
+            <span class="mini-switch">
+              <input type="checkbox" id="auto-pause-click">
+              <span class="mini-slider"></span>
+            </span>
+          </label>
+          <label class="toggle-row">
+            <span data-i18n="hideNativeLabel">自動隱藏網站原生字幕</span>
+            <span class="mini-switch">
+              <input type="checkbox" id="hide-native">
+              <span class="mini-slider"></span>
+            </span>
           </label>
         </div>
+      </section>
+    </div>
+
+    <div class="tab-panel hidden" id="panel-appearance" role="tabpanel">
+      <section class="card">
+        <div class="section-label" data-i18n="themeSectionLabel">字幕外觀</div>
+        <div class="preview-stage" aria-hidden="true">
+          <div class="preview-box" id="preview-box" data-theme="classic" data-mode="normal">
+            <div class="preview-orig" id="preview-orig">Every frame tells a story.</div>
+            <div class="preview-trans" id="preview-trans">每一幀畫面都在訴說故事。</div>
+          </div>
+        </div>
+        <div class="pill-group" id="theme-group" role="group" aria-label="字幕外觀"></div>
+
+        <div class="custom-panel hidden" id="custom-theme-panel">
+          <div class="color-row">
+            <label class="color-item">
+              <span>原文</span>
+              <input type="color" id="custom-orig-color" value="#ffffff">
+            </label>
+            <label class="color-item">
+              <span>譯文</span>
+              <input type="color" id="custom-trans-color" value="#bae6fd">
+            </label>
+            <label class="color-item">
+              <span>底框</span>
+              <input type="color" id="custom-bg-color" value="#0f172a">
+            </label>
+          </div>
+          <div class="range-row compact">
+            <label for="custom-bg-opacity">底框透明度</label>
+            <span id="custom-bg-opacity-val">52%</span>
+          </div>
+          <input type="range" id="custom-bg-opacity" min="0" max="90" step="2" value="52">
+          <div class="range-row compact">
+            <label for="custom-blur">霧面模糊度</label>
+            <span id="custom-blur-val">20px</span>
+          </div>
+          <input type="range" id="custom-blur" min="0" max="32" step="2" value="20">
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="range-row">
+          <label for="font-size" data-i18n="fontSizeLabel">字幕字體大小</label>
+          <span id="font-size-val" class="val-pill">22px</span>
+        </div>
+        <input type="range" id="font-size" min="14" max="36" step="1" value="22">
+
         <div class="range-row compact">
-          <label for="custom-bg-opacity">底框透明度</label>
-          <span id="custom-bg-opacity-val">52%</span>
+          <label for="line-gap" data-i18n="lineGapLabel">兩行字幕間距</label>
+          <span id="line-gap-val" class="val-pill">4px</span>
         </div>
-        <input type="range" id="custom-bg-opacity" min="0" max="90" step="2" value="52">
-        <div class="range-row compact">
-          <label for="custom-blur">霧面模糊度</label>
-          <span id="custom-blur-val">20px</span>
+        <input type="range" id="line-gap" min="0" max="16" step="1" value="4">
+
+        <div class="toggle-list">
+          <label class="toggle-row">
+            <span data-i18n="swapOrderLabel">主副字幕上下對調</span>
+            <span class="mini-switch">
+              <input type="checkbox" id="swap-order">
+              <span class="mini-slider"></span>
+            </span>
+          </label>
+          <label class="toggle-row">
+            <span data-i18n="hoverGlossLabel">懸停單字極簡釋義</span>
+            <span class="mini-switch">
+              <input type="checkbox" id="hover-gloss">
+              <span class="mini-slider"></span>
+            </span>
+          </label>
+          <label class="toggle-row">
+            <span data-i18n="showFuriganaLabel">日文漢字假名標註</span>
+            <span class="mini-switch">
+              <input type="checkbox" id="show-furigana">
+              <span class="mini-slider"></span>
+            </span>
+          </label>
         </div>
-        <input type="range" id="custom-blur" min="0" max="32" step="2" value="20">
-      </div>
-
-      <div class="section-label mt" data-i18n="watchModeLabel">觀看與遮罩練習模式</div>
-      <div class="pill-group cols-3" id="mode-group" role="group" aria-label="觀看模式"></div>
-    </section>
-
-    <section class="card">
-      <div class="range-row">
-        <label for="font-size" data-i18n="fontSizeLabel">字幕字體大小</label>
-        <span id="font-size-val" class="val-pill">22px</span>
-      </div>
-      <input type="range" id="font-size" min="14" max="36" step="1" value="22">
-
-      <div class="range-row compact">
-        <label for="line-gap" data-i18n="lineGapLabel">兩行字幕間距</label>
-        <span id="line-gap-val" class="val-pill">4px</span>
-      </div>
-      <input type="range" id="line-gap" min="0" max="16" step="1" value="4">
-
-      <div class="toggle-list">
-        <label class="toggle-row">
-          <span><span data-i18n="showTranslationLabel">顯示雙語翻譯</span> <kbd class="inline-kbd">E</kbd></span>
-          <span class="mini-switch">
-            <input type="checkbox" id="show-translation">
-            <span class="mini-slider"></span>
-          </span>
-        </label>
-        <label class="toggle-row">
-          <span data-i18n="swapOrderLabel">主副字幕上下對調</span>
-          <span class="mini-switch">
-            <input type="checkbox" id="swap-order">
-            <span class="mini-slider"></span>
-          </span>
-        </label>
-        <label class="toggle-row">
-          <span data-i18n="hideNativeLabel">自動隱藏網站原生字幕</span>
-          <span class="mini-switch">
-            <input type="checkbox" id="hide-native">
-            <span class="mini-slider"></span>
-          </span>
-        </label>
-        <label class="toggle-row">
-          <span data-i18n="autoPauseHoverLabel">滑鼠移到字幕上自動暫停</span>
-          <span class="mini-switch">
-            <input type="checkbox" id="auto-pause-hover">
-            <span class="mini-slider"></span>
-          </span>
-        </label>
-        <label class="toggle-row">
-          <span data-i18n="autoPauseClickLabel">點擊單字查詞自動暫停</span>
-          <span class="mini-switch">
-            <input type="checkbox" id="auto-pause-click">
-            <span class="mini-slider"></span>
-          </span>
-        </label>
-        <label class="toggle-row">
-          <span data-i18n="hoverGlossLabel">懸停單字極簡釋義</span>
-          <span class="mini-switch">
-            <input type="checkbox" id="hover-gloss">
-            <span class="mini-slider"></span>
-          </span>
-        </label>
-        <label class="toggle-row">
-          <span data-i18n="showFuriganaLabel">日文漢字假名標註</span>
-          <span class="mini-switch">
-            <input type="checkbox" id="show-furigana">
-            <span class="mini-slider"></span>
-          </span>
-        </label>
-      </div>
-    </section>
+      </section>
+    </div>
 
     <footer class="footer">
       <div class="footer-top">
@@ -176,7 +196,7 @@
           <span class="arrow">→</span>
         </button>
         <div class="footer-links">
-          <button type="button" class="btn-support-link" id="btn-support-dev" title="透過 Buy Me a Coffee 或 Portaly 贊助支持開發">
+          <button type="button" class="btn-support-link" id="btn-support-dev" title="透過 Portaly 請開發者喝杯咖啡">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M17 8h1a4 4 0 1 1 0 8h-1"/>
               <path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"/>
@@ -190,7 +210,7 @@
         </div>
       </div>
       <div class="shortcuts">
-        <kbd>A</kbd> 上句 <kbd>S</kbd> 慢速 <kbd>D</kbd> 下句 <kbd>R</kbd> 重播 <kbd>E</kbd> 翻譯
+        <kbd>A</kbd> 上句 <kbd>S</kbd> 慢速 <kbd>D</kbd> 下句 <kbd>R</kbd> 重播 <kbd>E</kbd> 雙／原／譯／隱
       </div>
     </footer>
   </main>

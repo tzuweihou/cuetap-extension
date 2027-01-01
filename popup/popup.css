@@ -32,7 +32,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 13px 16px 11px;
+  padding: 10px 14px 9px;
   border-bottom: 1px solid var(--border);
   background: linear-gradient(180deg, #131b2e 0%, var(--bg) 100%);
 }
@@ -40,45 +40,47 @@ body {
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
 }
 
 .brand h1 {
   margin: 0;
-  font-size: 15.5px;
+  font-size: 15px;
   font-weight: 700;
   letter-spacing: -0.01em;
 }
 
 .brand .sub {
   margin: 1px 0 0;
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--muted);
 }
 
 .main {
-  padding: 12px 14px 14px;
+  padding: 10px 13px 12px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
+
+.hidden { display: none !important; }
 
 .status-card,
 .card {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 14px;
-  padding: 11px 13px;
+  border-radius: 13px;
+  padding: 10px 12px;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 
 .status-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   font-size: 12px;
   color: #d6dfee;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 
 .status-label {
@@ -101,8 +103,8 @@ body {
 }
 
 .dot.filtered {
-  background: #f59e0b;
-  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.2);
+  background: #94a3b8;
+  box-shadow: 0 0 0 3px rgba(148, 163, 184, 0.2);
 }
 
 .site-toggle-row {
@@ -110,48 +112,91 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 5px 8px;
-  margin-bottom: 9px;
-  border-radius: 8px;
+  padding: 5px 9px;
+  margin-bottom: 8px;
+  border-radius: 9px;
   background: rgba(15, 23, 42, 0.55);
   border: 1px solid rgba(255, 255, 255, 0.08);
   font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
 }
-.site-toggle-row.hidden { display: none; }
+.site-toggle-row:hover {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(15, 23, 42, 0.72);
+}
+.site-toggle-row.hidden { display: none !important; }
 
 .site-host {
-  color: #94a3b8;
+  color: #cbd5e1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
 }
 
-.btn-site-toggle {
+.site-switch-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
   flex-shrink: 0;
-  border: 1px solid rgba(248, 113, 113, 0.36);
-  background: rgba(239, 68, 68, 0.14);
-  color: #fca5a5;
-  border-radius: 999px;
-  padding: 3px 9px;
+}
+
+.site-state-label {
   font-size: 11px;
   font-weight: 600;
+  color: #94a3b8;
+  transition: color 0.15s ease;
+}
+.site-toggle-row:not(.is-disabled) .site-state-label {
+  color: #a8dab5;
+}
+.site-toggle-row.is-disabled .site-host {
+  color: #64748b;
+  text-decoration: line-through;
+}
+.site-switch input:checked + .mini-slider {
+  background: var(--green);
+}
+
+.seg-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.seg-tab {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 8px;
+  border-radius: 8px;
   cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
-.btn-site-toggle:hover {
-  background: rgba(239, 68, 68, 0.26);
+.seg-tab:hover {
+  color: #e2e8f0;
+}
+.seg-tab.active {
+  background: rgba(66, 133, 244, 0.2);
+  border-color: rgba(138, 180, 248, 0.36);
   color: #ffffff;
 }
-.btn-site-toggle.is-disabled {
-  border-color: rgba(52, 168, 83, 0.44);
-  background: rgba(52, 168, 83, 0.18);
-  color: #a7f3d0;
+
+.tab-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
-.btn-site-toggle.is-disabled:hover {
-  background: rgba(52, 168, 83, 0.3);
-  color: #ffffff;
-}
+.mt-sm { margin-top: 8px; }
 
 .btn-primary {
   width: 100%;

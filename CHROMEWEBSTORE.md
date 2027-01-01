@@ -152,7 +152,8 @@ CueTap is local-first with no ads, no analytics, and no developer servers. Prefe
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
-| 1.9.5 | 2026-12-31 | 啟用正式上線的 Portaly 贊助連結（`https://portaly.cc/cuetap/support`），同步最佳化單按鈕滿版排版與 README 贊助徽章，保留未開通平台隱藏保護（全 42 組測試通過） | Ready for Store |
+| 1.9.6 | 2026-12-31 | 上架前最終 UI/UX 精修：1. **側欄贊助區收斂**：完全移除未開通的 Buy Me a Coffee 連結避免誤點空頁，將 Portaly 贊助按鈕改為暖金咖啡配色並強化 `.hidden` 權重；2. **彈窗免捲動雙分頁重構＋溫和單站開關**：將彈窗拆分為「播放與模式／外觀與偏好」雙分頁大幅縮減高度，並把原本大紅色「此網站停用」按鈕改為與頂部一致的柔和「此網站啟用」撥動開關；3. **工具列字幕顯示四段循環（`雙`→`原`→`譯`→`隱`）**：點擊按鈕或按 `E` 鍵即可在雙語、僅原文、僅譯文與暫時隱藏字幕間一鍵切換，暫時隱藏時仍保留頂部工具列可隨時叫回 | Ready for Store |
+| 1.9.5 | 2026-12-31 | 啟用正式上線的 Portaly 贊助連結（`https://portaly.cc/cuetap/support`），同步最佳化單按鈕滿版排版與 README 贊助徽章，保留未開通平台隱藏保護（全 42 組測試通過） | Draft |
 | 1.9.4 | 2026-12-31 | 商店正式上架前收尾：1. **自動隱藏尚未開通的贊助佔位連結**：清空 `SUPPORT_LINKS` 預設佔位網址並於側欄與 README 同步隱藏未開通按鈕，避免審查點擊出現 404；2. **補齊全套商店圖像資產（`store-assets/`）**：產出 4 張 `1280×800` 24-bit RGB 功能截圖與 `440×280`、`1400×560` 宣傳橫幅；3. **同步更新 `CHROMEWEBSTORE.md` 與 `README.md` 上架文案** | Draft |
 | 1.9.3 | 2026-12-31 | 自動對軸細節稽核補強：1. **修復日／中／韓文字幕跳過高精度詞級引擎**：`alignWordStreamToCueOnsets` 新增 CJK／假名／韓文字元實詞判定，讓日劇、動畫、韓劇同樣享有 ±0.1 秒級的多句句首 RANSAC 精準對齊；2. **相容巢狀 Whisper `segments[].words` 回傳格式**：支援將詞級時間戳置於各段內的 OpenAI 相容端點；3. **空音訊防呆**：若分頁收音取得 0 樣本立刻提示錯誤，避免靜默退回無效流程 | Draft |
 | 1.9.2 | 2026-12-31 | 徹底修復「滑鼠移到字幕上自動暫停」偶發失效（如 WMOVIES／VidSrc 等內嵌播放器）：1. **三層懸停偵測**：除 `pointerenter` 外新增 `pointermove`、`pointerover` 及**捕獲階段 `document` 座標盒碰撞偵測（`isPointInSubBox`）**，即使網站播放器透明遮罩或控制列蓋住字幕區塊依然穩定觸發暫停；2. **修補字幕從空白切換顯示漏接事件**：當新台詞剛在滑鼠游標下方出現（`display: none`→`flex`）時由 `checkHoverPauseAfterRender` 立即補觸發暫停；3. **350ms 防自動續播護盾（`hoverPauseGuardUntil`）**：攔截 HLS／VidSrc 播放器在暫停瞬間自動呼叫 `.play()` 搶回播放，同時保留使用者手動按空白鍵續播的優先權並提升覆蓋層 `z-index` 至 `2147483646` | Draft |

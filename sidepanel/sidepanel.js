@@ -1299,19 +1299,9 @@ async function loadVocab() {
 
 function applySupportLinks() {
   const grid = document.getElementById('sponsor-grid');
-  const bmac = document.getElementById('link-bmac');
   const portaly = document.getElementById('link-portaly');
   const gh = document.getElementById('link-github');
   let visibleCount = 0;
-  if (bmac) {
-    if (SUPPORT_LINKS.buyMeACoffee) {
-      bmac.href = SUPPORT_LINKS.buyMeACoffee;
-      bmac.classList.remove('hidden');
-      visibleCount++;
-    } else {
-      bmac.classList.add('hidden');
-    }
-  }
   if (portaly) {
     if (SUPPORT_LINKS.portaly) {
       portaly.href = SUPPORT_LINKS.portaly;

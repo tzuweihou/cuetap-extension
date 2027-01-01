@@ -1891,6 +1891,22 @@
         color: #e8f0fe;
         font-weight: 600;
       }
+      .lg-btn.mode-orig {
+        background: rgba(148, 163, 184, 0.22);
+        border-color: rgba(203, 213, 225, 0.44);
+        color: #f8fafc;
+        font-weight: 600;
+      }
+      .lg-btn.mode-trans {
+        background: rgba(251, 188, 4, 0.2);
+        border-color: rgba(251, 188, 4, 0.48);
+        color: #fef08a;
+        font-weight: 600;
+      }
+      .lg-btn.mode-hidden {
+        opacity: 0.65;
+        color: #94a3b8;
+      }
       .lg-btn.icon-pill {
         display: inline-flex;
         align-items: center;
@@ -2120,7 +2136,9 @@
         opacity: 0.96;
         font-feature-settings: normal;
       }
+      .lg-orig.hidden,
       .lg-trans.hidden { display: none; }
+      .lg-root[data-display="hidden"] .lg-sub-dock { display: none; }
 
       .lg-word {
         appearance: none;
@@ -3095,18 +3113,11 @@
       }
     });
 
-    const transToggleBtn = createEl('button', 'lg-btn icon-pill active', '譯');
+    const transToggleBtn = createEl('button', 'lg-btn icon-pill active', '雙');
     transToggleBtn.type = 'button';
-    transToggleBtn.title = '顯示或隱藏翻譯 (快捷鍵 E)';
+    transToggleBtn.title = '循環切換字幕顯示：雙語 → 僅原文 → 僅譯文 → 隱藏字幕 (快捷鍵 E)';
     transToggleBtn.addEventListener('click', () => {
-      settings.showTranslation = !settings.showTranslation;
-      sendRuntimeMessage({
-        type: 'UPDATE_SETTINGS',
-        payload: { showTranslation: settings.showTranslation }
-      });
-      applyOverlaySettings();
-      showHudToast(settings.showTranslation ? '已顯示雙語翻譯' : '已隱藏翻譯');
-      if (settings.showTranslation) pretranslateWindow(Math.max(0, lastCueIndex));
+      cycleSubtitleDisplayMode();
     });
 
     const webFsBtn = createEl('button', 'lg-btn icon-only');
@@ -4523,6 +4534,45 @@
     return { r: (num >> 16) & 255, g: (num >> 8) & 255, b: num & 255 };
   }
 
+  const SUBTITLE_DISPLAY_ORDER = ['bilingual', 'orig-only', 'trans-only', 'hidden'];
+
+  function resolveSubtitleDisplayMode() {
+    const mode = settings.subtitleDisplayMode;
+    if (SUBTITLE_DISPLAY_ORDER.includes(mode)) return mode;
+    return settings.showTranslation === false ? 'orig-only' : 'bilingual';
+  }
+
+  function cycleSubtitleDisplayMode() {
+    const cur = resolveSubtitleDisplayMode();
+    const next = SUBTITLE_DISPLAY_ORDER[(SUBTITLE_DISPLAY_ORDER.indexOf(cur) + 1) % SUBTITLE_DISPLAY_ORDER.length];
+    const nextShowTrans = next === 'bilingual' || next === 'trans-only';
+    settings.subtitleDisplayMode = next;
+    settings.showTranslation = nextShowTrans;
+    sendRuntimeMessage({
+      type: 'UPDATE_SETTINGS',
+      payload: { subtitleDisplayMode: next, showTranslation: nextShowTrans }
+    });
+    applyOverlaySettings();
+    const toastLabels = {
+      bilingual: '雙語字幕（原文＋譯文）',
+      'orig-only': '僅顯示原文',
+      'trans-only': '僅顯示譯文',
+      hidden: '已暫時隱藏字幕（移至頂部可隨時開啟）'
+    };
+    showHudToast(toastLabels[next]);
+    if (nextShowTrans) {
+      const cues = getActiveCues();
+      const idx =
+        lastCueIndex >= 0
+          ? lastCueIndex
+          : activeVideo && cues.length
+          ? Parser.findNearestCueIndex(cues, activeVideo.currentTime, offsetSec, syncRate)
+          : 0;
+      pretranslateWindow(Math.max(0, idx));
+      renderCurrentSubtitle(true);
+    }
+  }
+
   function applyOverlaySettings() {
     if (!ui) return;
     ui.container.classList.toggle('hidden', !settings.enabled);
@@ -4553,8 +4603,24 @@
     ui.container.style.setProperty('--lg-custom-orig', settings.customOrigColor || '#ffffff');
     ui.container.style.setProperty('--lg-custom-trans', settings.customTransColor || '#bae6fd');
 
-    ui.transLine.classList.toggle('hidden', !settings.showTranslation);
-    ui.transToggleBtn.classList.toggle('active', Boolean(settings.showTranslation));
+    const displayMode = resolveSubtitleDisplayMode();
+    ui.container.dataset.display = displayMode;
+    ui.origLine.classList.toggle('hidden', displayMode === 'trans-only');
+    ui.transLine.classList.toggle('hidden', displayMode === 'orig-only' || displayMode === 'hidden');
+
+    const displayMeta = {
+      bilingual: { short: '雙', title: '目前：雙語字幕（點擊切換至僅原文 · 快捷鍵 E）' },
+      'orig-only': { short: '原', title: '目前：僅顯示原文（點擊切換至僅譯文 · 快捷鍵 E）' },
+      'trans-only': { short: '譯', title: '目前：僅顯示譯文（點擊暫時隱藏字幕 · 快捷鍵 E）' },
+      hidden: { short: '隱', title: '目前：已暫時隱藏字幕（點擊恢復雙語 · 快捷鍵 E）' }
+    };
+    const meta = displayMeta[displayMode] || displayMeta.bilingual;
+    ui.transToggleBtn.textContent = meta.short;
+    ui.transToggleBtn.title = meta.title;
+    ui.transToggleBtn.classList.toggle('active', displayMode === 'bilingual');
+    ui.transToggleBtn.classList.toggle('mode-orig', displayMode === 'orig-only');
+    ui.transToggleBtn.classList.toggle('mode-trans', displayMode === 'trans-only');
+    ui.transToggleBtn.classList.toggle('mode-hidden', displayMode === 'hidden');
 
     const modeLabels = {
       normal: '一般',
@@ -5580,18 +5646,7 @@
         e.preventDefault();
         e.stopPropagation();
         e.stopImmediatePropagation();
-        settings.showTranslation = !settings.showTranslation;
-        sendRuntimeMessage({
-          type: 'UPDATE_SETTINGS',
-          payload: { showTranslation: settings.showTranslation }
-        });
-        applyOverlaySettings();
-        if (settings.showTranslation && cues.length) {
-          const nearIdx = Parser.findNearestCueIndex(cues, activeVideo.currentTime, offsetSec, syncRate);
-          pretranslateWindow(Math.max(0, nearIdx));
-          renderCurrentSubtitle(true);
-        }
-        showHudToast(settings.showTranslation ? '已顯示雙語翻譯' : '已隱藏翻譯');
+        cycleSubtitleDisplayMode();
         return;
       }
 

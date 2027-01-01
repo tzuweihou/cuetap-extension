@@ -44,7 +44,12 @@ const elStatusDot = document.getElementById('status-dot');
 const elStatusText = document.getElementById('status-text');
 const elSiteToggleRow = document.getElementById('site-toggle-row');
 const elSiteHostLabel = document.getElementById('site-host-label');
+const elSiteStateLabel = document.getElementById('site-state-label');
 const elSiteToggleBtn = document.getElementById('btn-site-toggle');
+const elTabControlsBtn = document.getElementById('tab-btn-controls');
+const elTabAppearanceBtn = document.getElementById('tab-btn-appearance');
+const elPanelControls = document.getElementById('panel-controls');
+const elPanelAppearance = document.getElementById('panel-appearance');
 const elVocabStats = document.getElementById('vocab-stats');
 const elVocabStatsBtn = document.getElementById('vocab-stats-btn');
 const elOpenSidepanel = document.getElementById('open-sidepanel');
@@ -174,9 +179,22 @@ function updateSiteToggleUI() {
   }
   const disabled = isSiteDisabled(activeSiteHost, currentSettings.disabledSites);
   elSiteToggleRow.classList.remove('hidden');
+  elSiteToggleRow.classList.toggle('is-disabled', disabled);
   elSiteHostLabel.textContent = activeSiteHost;
-  elSiteToggleBtn.textContent = disabled ? '在此網站啟用' : '此網站停用';
-  elSiteToggleBtn.classList.toggle('is-disabled', disabled);
+  elSiteToggleBtn.checked = !disabled;
+  if (elSiteStateLabel) {
+    elSiteStateLabel.textContent = disabled ? '已略過此站' : '此網站啟用';
+  }
+}
+
+function setActivePopupTab(tab) {
+  const showAppearance = tab === 'appearance';
+  elTabControlsBtn?.classList.toggle('active', !showAppearance);
+  elTabAppearanceBtn?.classList.toggle('active', showAppearance);
+  elTabControlsBtn?.setAttribute('aria-selected', String(!showAppearance));
+  elTabAppearanceBtn?.setAttribute('aria-selected', String(showAppearance));
+  elPanelControls?.classList.toggle('hidden', showAppearance);
+  elPanelAppearance?.classList.toggle('hidden', !showAppearance);
 }
 
 async function checkActiveTabStatus() {
@@ -188,7 +206,7 @@ async function checkActiveTabStatus() {
     if (activeSiteHost && isSiteDisabled(activeSiteHost, currentSettings.disabledSites)) {
       elStatusDot.classList.remove('active');
       elStatusDot.classList.add('filtered');
-      elStatusText.textContent = `已過濾 ${activeSiteHost}（不顯示字幕）`;
+      elStatusText.textContent = `已略過 ${activeSiteHost}（不顯示字幕）`;
       return;
     }
     elStatusDot.classList.remove('filtered');
@@ -233,6 +251,9 @@ async function init() {
   populateSelect(elSourceLang, SOURCE_LANGUAGES);
   populateSelect(elTargetLang, TARGET_LANGUAGES);
 
+  elTabControlsBtn?.addEventListener('click', () => setActivePopupTab('controls'));
+  elTabAppearanceBtn?.addEventListener('click', () => setActivePopupTab('appearance'));
+
   const resp = await chrome.runtime.sendMessage({ type: 'GET_SETTINGS' });
   if (resp?.ok && resp.settings) {
     currentSettings = { ...DEFAULT_SETTINGS, ...resp.settings };
@@ -252,7 +273,12 @@ async function init() {
     elLineGapVal.textContent = `${val}px`;
     savePatch({ subtitleLineGap: val });
   });
-  elShowTrans.addEventListener('change', () => savePatch({ showTranslation: elShowTrans.checked }));
+  elShowTrans.addEventListener('change', () =>
+    savePatch({
+      showTranslation: elShowTrans.checked,
+      subtitleDisplayMode: elShowTrans.checked ? 'bilingual' : 'orig-only'
+    })
+  );
   elSwapOrder?.addEventListener('change', () =>
     savePatch({ swapSubtitleOrder: elSwapOrder.checked })
   );
@@ -397,6 +423,7 @@ async function init() {
         sourceLang: DEFAULT_SETTINGS.sourceLang,
         targetLang: DEFAULT_SETTINGS.targetLang,
         showTranslation: DEFAULT_SETTINGS.showTranslation,
+        subtitleDisplayMode: DEFAULT_SETTINGS.subtitleDisplayMode,
         hideNativeSubtitles: DEFAULT_SETTINGS.hideNativeSubtitles,
         theme: DEFAULT_SETTINGS.theme,
         customOrigColor: DEFAULT_SETTINGS.customOrigColor,
@@ -429,14 +456,14 @@ async function init() {
     });
   }
 
-  elSiteToggleBtn?.addEventListener('click', async () => {
+  elSiteToggleBtn?.addEventListener('change', async () => {
     if (!activeSiteHost) return;
     const list = Array.isArray(currentSettings.disabledSites)
       ? [...currentSettings.disabledSites]
       : [...DEFAULT_DISABLED_SITES];
-    const currentlyDisabled = isSiteDisabled(activeSiteHost, list);
+    const shouldEnable = elSiteToggleBtn.checked;
     let nextList;
-    if (currentlyDisabled) {
+    if (shouldEnable) {
       nextList = list.filter((entry) => {
         const norm = normalizeSiteDomain(entry);
         return norm && activeSiteHost !== norm && !activeSiteHost.endsWith(`.${norm}`);

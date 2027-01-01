@@ -64,6 +64,7 @@ export const DEFAULT_SETTINGS = {
   sourceLang: 'auto',
   targetLang: 'zh-TW',
   showTranslation: true,
+  subtitleDisplayMode: 'bilingual', // bilingual | orig-only | trans-only | hidden
   hideNativeSubtitles: true,
   theme: 'classic', // 'classic' | 'cinema' | 'amber' | 'custom'
   customOrigColor: '#ffffff',

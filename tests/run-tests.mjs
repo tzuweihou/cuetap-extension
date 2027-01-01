@@ -1521,7 +1521,31 @@ for (const assetName of [
 
 assert.equal(SUPPORT_LINKS.portaly, 'https://portaly.cc/cuetap/support', 'Portaly support URL must match live page');
 
-console.log('✅ All 42 CueTap v1.9.5 store-release verification suites passed!');
+// 43. v1.9.6 UI/UX polish: remove Buy Me a Coffee, amber-gold Portaly, 2-tab compact popup + calm site switch, 4-state display cycle
+const spHtml43 = fs.readFileSync(path.join(ROOT, 'sidepanel/sidepanel.html'), 'utf8');
+const spCss43 = fs.readFileSync(path.join(ROOT, 'sidepanel/sidepanel.css'), 'utf8');
+const popupHtml43 = fs.readFileSync(path.join(ROOT, 'popup/popup.html'), 'utf8');
+const popupCss43 = fs.readFileSync(path.join(ROOT, 'popup/popup.css'), 'utf8');
+const overlay43 = fs.readFileSync(path.join(ROOT, 'content/overlay.js'), 'utf8');
+
+assert.ok(!spHtml43.includes('link-bmac') && !spHtml43.includes('Buy Me a Coffee'), 'Buy Me a Coffee button must be completely removed from sidepanel.html');
+assert.ok(spCss43.includes('.hidden { display: none !important; }') && spCss43.includes('rgba(251, 188, 4, 0.18)'), 'Portaly button must use golden amber palette and .hidden must enforce !important');
+assert.ok(
+  popupHtml43.includes('tab-btn-controls') &&
+    popupHtml43.includes('tab-btn-appearance') &&
+    popupHtml43.includes('type="checkbox" id="btn-site-toggle"') &&
+    !popupCss43.includes('.btn-site-toggle'),
+  'Popup must use compact 2-tab layout and calm inline checkbox switch instead of red disable button'
+);
+assert.ok(
+  DEFAULT_SETTINGS.subtitleDisplayMode === 'bilingual' &&
+    overlay43.includes("const SUBTITLE_DISPLAY_ORDER = ['bilingual', 'orig-only', 'trans-only', 'hidden']") &&
+    overlay43.includes('function cycleSubtitleDisplayMode()') &&
+    overlay43.includes('.lg-root[data-display="hidden"] .lg-sub-dock { display: none; }'),
+  'Overlay must implement 4-state subtitle display cycle (雙/原/譯/隱) while keeping toolbar reachable when hidden'
+);
+
+console.log('✅ All 43 CueTap v1.9.6 store-release verification suites passed!');
 
 
 
