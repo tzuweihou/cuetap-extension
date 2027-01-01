@@ -136,9 +136,9 @@ export const WATCH_MODES = [
   { id: 'listening', label: '雙語全遮', desc: '預設雙語全遮純盲聽，滑鼠移入顯示' }
 ];
 
-// Replace Buy Me a Coffee / Portaly URLs with your real links when ready
+// Fill in your live Portaly (recommended for Taiwan) or Buy Me a Coffee URL once approved; empty strings auto-hide buttons
 export const SUPPORT_LINKS = {
-  buyMeACoffee: 'https://buymeacoffee.com/cuetap',
-  portaly: 'https://portaly.cc/cuetap',
+  buyMeACoffee: '',
+  portaly: '',
   github: 'https://github.com/tzuweihou/cuetap-extension'
 };

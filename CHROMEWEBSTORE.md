@@ -26,10 +26,10 @@
 CueTap 讓你把日常觀看的影片變成沉浸式外語課堂。無論在 YouTube 或其他內含字幕的網頁影音播放器，都能即時顯示清爽的霧面玻璃雙語字幕，滑鼠移過即可快查釋義，點一下不懂的單字立刻暫停並看懂它在當下場景的意思。
 
 核心功能：
-• 跨站雙語字幕即時顯示 — 自動偵測影片字幕軌並並列顯示原文與譯文，支援切換字幕軌、手動匯入本機 SRT／VTT 字幕檔、主副字幕上下對調與自動隱藏網站原本字幕。
-• 三合一字幕時間軸自動對軸 — 遇到字幕與配音對不上的影片時，可點擊「自動對軸」聆聽 10 秒對話自動校準（支援免費 Groq／Gemini／OpenAI 語音比對與離線本機波形對齊），亦可於側欄逐字稿點擊「對齊」微調並記住每部影片的偏移設定。
+• 跨站雙語字幕即時顯示 — 自動偵測影片字幕軌並並列顯示原文與譯文（YouTube 更支援依影片實際發音自動配對日語／英語字幕軌），並支援手動匯入 SRT／VTT 字幕檔、主副字幕上下對調、無刷新換片自動清除舊字幕與自動隱藏網站原本字幕。
+• 三合一字幕時間軸自動對軸 — 遇到字幕與配音對不上的影片時，可點擊「自動對軸」聆聽 12 秒對話自動校準（支援免費 Groq／Gemini／OpenAI 詞級語音比對、20ms 聲學起音精修與離線本機波形對齊），亦可於側欄逐字稿點擊「對齊」微調並記住每部影片的偏移設定。
 • 懸停快查與點擊單字自動暫停 — 滑鼠停留單字即可浮現極簡釋義；點選單字或反白片語立即暫停影片並顯示音標、發音、語境詞義，還可附帶當前影片畫面截圖存成記憶卡，關閉卡片後自動續播。
-• AI 語境查詞與整句文法解析 — 開箱即享免費雙語翻譯與基礎英文詞典；可自由選填個人 Google Gemini、GroqCloud（免費免綁卡）或 OpenAI 相容 API 金鑰，解鎖場景語境解釋、逐詞拆解與 CEFR／JLPT／TOPIK 文法說明。內建「省額度混合模式」，字幕走免費翻譯、查詞與文法才呼叫 AI。
+• 雜誌流互動彩色底線「句子精講」 — 開箱即享免費雙語翻譯與基礎英文詞典；可自由選填個人 Google Gemini、GroqCloud（免費免綁卡）或 OpenAI 相容 API 金鑰，解鎖場景語境解釋、滑過底線即看解析與「透視主幹」、語感連音、換句說、直接用仿說例句及日文專屬逐詞平假名拆解。內建「省額度混合模式」，字幕走免費翻譯、查詞與精講才呼叫 AI。
 • 三段遮罩練習與影片快捷鍵 — 支援一般、每句自動暫停、單句循環、只遮譯文、只遮原文、雙語全遮共 6 種模式，搭配日文漢字假名標註、滑鼠移上字幕自動暫停，以及 A（上一句）、S（慢速重播）、D（下一句）、R（重播本句）、E（切換翻譯）快捷鍵。
 • 全視窗觀影與智慧網站過濾 — 一鍵將影片放大至鋪滿瀏覽器視窗並保留右側學習側欄；內建預設過濾 Facebook、Instagram、TikTok、X、Threads、Reddit 等社群短影音網站，隨時可於彈窗一鍵停用或啟用任何網站。
 • 學習中心側欄與間隔重複記憶卡 — 提供自動跟隨劇情的雙語逐字稿、雙語 SRT／VTT 匯出、生字熟練度分色標示、Anki CSV 匯出、四段間隔重複複習與 JSON 備份還原。
@@ -42,7 +42,7 @@ CueTap 讓你把日常觀看的影片變成沉浸式外語課堂。無論在 You
 4. 點選工具列圖示可調整外觀、單站停用／啟用或自動對軸，或開啟右側「學習中心」複習記憶卡與設定選用 AI 金鑰。
 
 隱私與資料說明：
-您的單字卡、外觀設定、網站過濾名單與選填的個人 AI API 金鑰僅儲存於您的本機瀏覽器中，不會上傳至開發者伺服器，亦不含任何廣告或追蹤分析。僅在您主動點擊「自動對軸」時短暫擷取 10–14 秒分頁播放音訊，絕不於背景錄音或保存音檔。
+您的單字卡、外觀設定、網站過濾名單與選填的個人 AI API 金鑰僅儲存於您的本機瀏覽器中，不會上傳至開發者伺服器，亦不含任何廣告或追蹤分析。僅在您主動點擊「自動對軸」時短暫擷取 12–14 秒分頁播放音訊，絕不於背景錄音或保存音檔。
 
 ---
 
@@ -51,11 +51,11 @@ CueTap 讓你把日常觀看的影片變成沉浸式外語課堂。無論在 You
 CueTap turns any subtitled web video into an interactive language-learning workspace. Watch YouTube or HTML5 web videos with clean frosted-glass bilingual subtitles, hover over words for instant glosses, or click any word to pause and understand its exact contextual meaning.
 
 KEY FEATURES
-• Instant Bilingual Subtitles — Automatically detects subtitles on YouTube and general web video players, supports switching tracks, importing local SRT/VTT files, swapping primary/secondary line order, and hiding overlapping native captions.
-• 3-in-1 Automatic Subtitle Sync — Fix out-of-sync subtitles with one click using user-initiated 10-second audio alignment (supports optional Groq, Gemini, or OpenAI speech alignment plus offline rhythm matching), or align directly from the live transcript with automatic per-video memory.
+• Instant Bilingual Subtitles — Automatically detects subtitles on YouTube (matching spoken Japanese/English audio tracks automatically) and general web video players, clears stale tracks cleanly across SPA episode switches, supports local SRT/VTT import, line swapping, and hiding overlapping native captions.
+• 3-in-1 Automatic Subtitle Sync — Fix out-of-sync subtitles with one click using user-initiated 12-second audio alignment (supports optional Groq, Gemini, or OpenAI speech alignment with acoustic refinement plus offline rhythm matching), or align directly from the live transcript with automatic per-video memory.
 • Hover Quick-Gloss & Click-to-Pause Lookup — Hover over a word for a fast single-line meaning, or click any word/phrase to pause playback and view pronunciation, contextual definitions, and one-click flashcard saving with an optional video scene thumbnail.
-• AI Context & Sentence Grammar Breakdown — Works out of the box with free translation and English dictionary lookup. Optionally connect your own Google Gemini, GroqCloud, or OpenAI-compatible API key for contextual word meanings and grammar explanations, with a quota-saving Hybrid Mode.
-• 3-Stage Mask Practice & Shortcuts — Switch between Normal, Auto-Pause per line, Single-Line Repeat, Blur Translation, Blur Original, and Blind Listening modes, plus Japanese furigana readings and keyboard shortcuts (A/S/D/R/E).
+• Interactive Editorial Sentence Breakdown — Works out of the box with free translation and English dictionary lookup. Optionally connect your own Google Gemini, GroqCloud, or OpenAI-compatible API key for hoverable colored-underline sentence breakdowns, X-Ray core structure highlighting, natural paraphrases, and Japanese furigana word-by-word analysis, with a quota-saving Hybrid Mode.
+• 3-Stage Mask Practice & Shortcuts — Switch between Normal, Auto-Pause per line, Single-Line Repeat, Blur Translation, Blur Original, and Blind Listening modes, plus Japanese furigana readings, hover-to-pause subtitles, and keyboard shortcuts (A/S/D/R/E).
 • Smart Site Filtering & Full-Window Mode — Automatically skips social short-video feeds (Facebook, Instagram, TikTok, X, Threads, Reddit) by default, with a one-click per-site enable/disable toggle in the popup and full-window viewing alongside the side panel.
 • Learning Hub Side Panel — Live auto-scrolling bilingual transcript, bilingual SRT/VTT export, spaced-repetition flashcard review, Anki CSV export, and JSON backup/restore (API keys excluded).
 
@@ -83,11 +83,12 @@ CueTap is local-first with no ads, no analytics, and no developer servers. Prefe
 | Store Icon (Chrome) [REQUIRED] | 128×128 PNG | ✅ Ready | `icons/icon-128.png` |
 | Store Icon (Edge) [REQUIRED] | 300×300 PNG | ✅ Ready | `store-assets/edge-store-icon-300.png` |
 | Master Vector Source | Scalable SVG | ✅ Ready | `store-assets/icon.svg` |
-| Screenshot 1 [REQUIRED] | 1280×800 PNG | ⬜ 待截圖 | 影片播放中顯示霧面雙語字幕＋頂部懸浮控制列 |
-| Screenshot 2 [RECOMMENDED] | 1280×800 PNG | ⬜ 待截圖 | 點擊單字暫停並顯示 AI 語境查詞與詞典卡片 |
-| Screenshot 3 [RECOMMENDED] | 1280×800 PNG | ⬜ 待截圖 | 句子文法解析（逐詞拆解＋語法結構等級） |
-| Screenshot 4 [RECOMMENDED] | 1280×800 PNG | ⬜ 待截圖 | 右側學習中心（即時雙語逐字稿＋記憶卡複習） |
-| Small Promo Tile [RECOMMENDED] | 440×280 PNG | ⬜ 待製作 | 商店推薦小橫幅 |
+| Screenshot 1 [REQUIRED] | 1280×800 PNG (RGB) | ✅ Ready | `store-assets/screenshot-1-bilingual-subtitles.png` |
+| Screenshot 2 [RECOMMENDED] | 1280×800 PNG (RGB) | ✅ Ready | `store-assets/screenshot-2-word-lookup.png` |
+| Screenshot 3 [RECOMMENDED] | 1280×800 PNG (RGB) | ✅ Ready | `store-assets/screenshot-3-grammar-card.png` |
+| Screenshot 4 [RECOMMENDED] | 1280×800 PNG (RGB) | ✅ Ready | `store-assets/screenshot-4-learning-hub.png` |
+| Small Promo Tile [RECOMMENDED] | 440×280 PNG (RGB) | ✅ Ready | `store-assets/promo-small-440x280.png` |
+| Marquee / Edge Large Promo [OPTIONAL] | 1400×560 PNG (RGB) | ✅ Ready | `store-assets/promo-marquee-1400x560.png` |
 
 ---
 
@@ -151,7 +152,8 @@ CueTap is local-first with no ads, no analytics, and no developer servers. Prefe
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
-| 1.9.3 | 2026-12-31 | 自動對軸細節稽核補強：1. **修復日／中／韓文字幕跳過高精度詞級引擎**：`alignWordStreamToCueOnsets` 新增 CJK／假名／韓文字元實詞判定，讓日劇、動畫、韓劇同樣享有 ±0.1 秒級的多句句首 RANSAC 精準對齊；2. **相容巢狀 Whisper `segments[].words` 回傳格式**：支援將詞級時間戳置於各段內的 OpenAI 相容端點；3. **空音訊防呆**：若分頁收音取得 0 樣本立刻提示錯誤，避免靜默退回無效流程 | Ready for Store |
+| 1.9.4 | 2026-12-31 | 商店正式上架前收尾：1. **自動隱藏尚未開通的贊助佔位連結**：清空 `SUPPORT_LINKS` 預設佔位網址並於側欄與 README 同步隱藏未開通按鈕，避免審查點擊出現 404；2. **補齊全套商店圖像資產（`store-assets/`）**：產出 4 張 `1280×800` 24-bit RGB 功能截圖與 `440×280`、`1400×560` 宣傳橫幅；3. **同步更新 `CHROMEWEBSTORE.md` 與 `README.md` 上架文案** | Ready for Store |
+| 1.9.3 | 2026-12-31 | 自動對軸細節稽核補強：1. **修復日／中／韓文字幕跳過高精度詞級引擎**：`alignWordStreamToCueOnsets` 新增 CJK／假名／韓文字元實詞判定，讓日劇、動畫、韓劇同樣享有 ±0.1 秒級的多句句首 RANSAC 精準對齊；2. **相容巢狀 Whisper `segments[].words` 回傳格式**：支援將詞級時間戳置於各段內的 OpenAI 相容端點；3. **空音訊防呆**：若分頁收音取得 0 樣本立刻提示錯誤，避免靜默退回無效流程 | Draft |
 | 1.9.2 | 2026-12-31 | 徹底修復「滑鼠移到字幕上自動暫停」偶發失效（如 WMOVIES／VidSrc 等內嵌播放器）：1. **三層懸停偵測**：除 `pointerenter` 外新增 `pointermove`、`pointerover` 及**捕獲階段 `document` 座標盒碰撞偵測（`isPointInSubBox`）**，即使網站播放器透明遮罩或控制列蓋住字幕區塊依然穩定觸發暫停；2. **修補字幕從空白切換顯示漏接事件**：當新台詞剛在滑鼠游標下方出現（`display: none`→`flex`）時由 `checkHoverPauseAfterRender` 立即補觸發暫停；3. **350ms 防自動續播護盾（`hoverPauseGuardUntil`）**：攔截 HLS／VidSrc 播放器在暫停瞬間自動呼叫 `.play()` 搶回播放，同時保留使用者手動按空白鍵續播的優先權並提升覆蓋層 `z-index` 至 `2147483646` | Draft |
 | 1.9.1 | 2026-12-31 | 新增「全站通用無刷新換片自動清除舊字幕」機制：1. **非 YouTube SPA 單頁網站網址偵測**：在 `page-bridge.js` 攔截 `history.pushState`／`replaceState`、`popstate`、`hashchange` 並搭配背景檢查（自動排除 `?t=` 播放時間參數與非路由錨點），無論在 Netflix、Disney+、Bilibili 或各式影劇站點「下一集」／切換影片皆立即清空舊字幕、舊時間軸偏移與側欄逐字稿，完全免按 F5；2. **同頁播放器換片源偵測**：於 `overlay.js` 監聽 `<video>` 的 `emptied`、`loadstart`、`loadedmetadata` 與 DOM 替換，自動偵測片源切換並同步通知 `page-bridge.js` 清除快取（`__cuetap_reset__`），同時智慧辨識 720p→1080p 畫質切換與 CDN Token 刷新，絕不誤清正在看的字幕 | Draft |
 | 1.9.0 | 2026-12-31 | **自動對軸（Auto-Sync）精準度底層大重構**（從根源消除 0.5–2.5 秒系統性偏移，誤差壓低至 ±0.1–0.2 秒內）：1. **捨棄 `MediaRecorder` WebM/Opus 改為 16kHz 單聲道 PCM WAV 直錄**：直接從 `AudioContext` 採樣並即時封裝 WAV，徹底消除 Opus 編碼與 WebM 容器 0.2–0.9 秒啟動前導誤差，同時內建靜音段預檢避免 Whisper 誤吐幻覺台詞；2. **雙時鐘夾擊法（`resolveCaptureStartVideoTime`）**：同時以「收音前時鐘」與「收音後時鐘回推精確 PCM 樣本長度」雙向校準樣本 0 的真實影片時間，徹底免疫片源啟動緩衝延遲；3. **全新「詞流直對句首」RANSAC 引擎（`alignWordStreamToCueOnsets`）**：移除舊版造成嚴重偏移的句中線性內插 `wordProbes`，自動剝除 HI/SDH 說話者標籤（如 `ELIZABETH:`）、保留 `I`/`a` 與縮寫展開（`I'm`↔`I am`）、支援首字聽錯容錯恢復，以「每句一票＋±0.35 秒多句共識＋加權中位數」鎖定真實句首並過濾 `Thank you.` 靜音幻覺；4. **Gemini 音訊 20ms 聲學起音精修（`refineOffsetWithAcousticOnset`）**：對無詞級時間戳的 Gemini Audio 粗偏移，以同源 20ms 語音頻帶能量包絡在 ±1.8 秒極窄窗內吸附真實開口邊緣；5. **拉長收音至 12 秒並強化雙點自動漂移保護**：確保每段錄音穩定涵蓋 2–4 句完整句首，且僅允許高信心詞級錨點觸發 FPS 漂移倍率 | Draft |

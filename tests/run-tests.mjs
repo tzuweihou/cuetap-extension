@@ -182,8 +182,9 @@ const { DEFAULT_SETTINGS, SUPPORT_LINKS, WATCH_MODES } = await import('../shared
 assert.equal(DEFAULT_SETTINGS.groqModel, 'openai/gpt-oss-20b', 'Default Groq model must be set');
 assert.equal(DEFAULT_SETTINGS.autoPauseOnSubtitleHover, true, 'Default hover-pause must be enabled');
 assert.equal(WATCH_MODES.length, 6, 'Must define all 6 watch & mask modes');
-assert.ok(/^https:\/\//.test(SUPPORT_LINKS.buyMeACoffee), 'Buy Me a Coffee URL must be HTTPS');
-assert.ok(/^https:\/\//.test(SUPPORT_LINKS.portaly), 'Portaly URL must be HTTPS');
+assert.ok(!SUPPORT_LINKS.buyMeACoffee || /^https:\/\//.test(SUPPORT_LINKS.buyMeACoffee), 'Buy Me a Coffee URL must be empty or HTTPS');
+assert.ok(!SUPPORT_LINKS.portaly || /^https:\/\//.test(SUPPORT_LINKS.portaly), 'Portaly URL must be empty or HTTPS');
+assert.ok(/^https:\/\//.test(SUPPORT_LINKS.github), 'GitHub URL must be HTTPS');
 
 const swCode = fs.readFileSync(path.join(ROOT, 'background/service-worker.js'), 'utf8');
 assert.ok(swCode.includes("https://api.groq.com/openai/v1"), 'Service worker must support native Groq endpoint');
@@ -1506,7 +1507,19 @@ assert.ok(
   'Service worker must extract nested segment.words and offscreen must reject empty audioBase64 captures'
 );
 
-console.log('✅ All 42 CueTap v1.9.3 store-release verification suites passed!');
+for (const assetName of [
+  'edge-store-icon-300.png',
+  'screenshot-1-bilingual-subtitles.png',
+  'screenshot-2-word-lookup.png',
+  'screenshot-3-grammar-card.png',
+  'screenshot-4-learning-hub.png',
+  'promo-small-440x280.png',
+  'promo-marquee-1400x560.png'
+]) {
+  assert.ok(fs.existsSync(path.join(ROOT, 'store-assets', assetName)), `Missing store asset: store-assets/${assetName}`);
+}
+
+console.log('✅ All 42 CueTap v1.9.4 store-release verification suites passed!');
 
 
 
