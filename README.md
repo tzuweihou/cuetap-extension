@@ -90,7 +90,7 @@ CueTap 完全免費開源、無廣告。如果你喜歡這個擴充功能，歡�
   <a href="https://portaly.cc/cuetap/support"><img src="https://img.shields.io/badge/Portaly-請開發者喝杯咖啡-D97706?style=for-the-badge&logo=heart&logoColor=fff" alt="在 Portaly 支持 CueTap"></a>
 </p>
 
-- **Portaly 贊助頁（支援台灣／國際信用卡、LINE Pay）**：https://portaly.cc/cuetap/support
+- **Portaly 贊助頁（支援台灣／國際信用卡 Visa / Mastercard / JCB、PayPal）**：https://portaly.cc/cuetap/support
 - **Portaly 創作者主頁**：https://portaly.cc/cuetap
 
 ---
