@@ -1688,7 +1688,40 @@ assert.ok(
   'Clicking Grammar button must force-pause immediately, highlight active state, and toggle-close + resume playback on second click'
 );
 
-console.log('✅ All 46 CueTap v1.9.10 security & store-release verification suites passed!');
+// 47. v1.9.11 precision auto-pause/repeat rAF + clamp, sidepanel transcript typography & A-/A+ stepper, and vocab delete confirmation modal
+assert.ok(
+  overlay44.includes('function syncWatchModeLoop()') &&
+    overlay44.includes('function getEffectiveCueEnd(cues, cueIndex)') &&
+    overlay44.includes('function markInternalWatchSeek()') &&
+    overlay44.includes('if (suppressNextSeekedReset)') &&
+    overlay44.includes('Date.now() < autoPauseGuardUntil') &&
+    overlay44.includes('if (activeWatchMode !== appliedWatchMode)'),
+  'overlay.js must run precision rAF monitoring, overlapping-cue effective end calculation, anti-overshoot clamping, and seeked guard for auto-pause & repeat'
+);
+assert.ok(
+  spHtml43.includes('id="btn-transcript-font-dec"') &&
+    spHtml43.includes('id="btn-transcript-font-inc"') &&
+    spHtml43.includes('id="transcript-list" data-size="md"') &&
+    spCss43.includes('--cue-orig-size: 15.5px;') &&
+    spCss43.includes('--cue-trans-size: 14px;') &&
+    spCss43.includes('.transcript-list[data-size="sm"]') &&
+    spCss43.includes('.transcript-list[data-size="lg"]') &&
+    spJs44.includes('cuetap_transcript_font_size') &&
+    spJs44.includes('function applyTranscriptFontSize('),
+  'Sidepanel transcript must default to 15.5px/14px and provide persistent sm/md/lg A-/A+ font stepper'
+);
+assert.ok(
+  spHtml43.includes('id="confirm-modal"') &&
+    spHtml43.includes('id="btn-confirm-cancel"') &&
+    spHtml43.includes('id="btn-confirm-ok"') &&
+    spCss43.includes('.modal-backdrop') &&
+    spCss43.includes('.btn-danger-solid') &&
+    spJs44.includes('function confirmDeleteVocabWord(') &&
+    spJs44.includes('const confirmed = await confirmDeleteVocabWord(card.word, del);'),
+  'Sidepanel vocab deletion must show custom dark frosted confirmation modal with word preview before calling DELETE_VOCAB'
+);
+
+console.log('✅ All 47 CueTap v1.9.11 security & store-release verification suites passed!');
 
 
 

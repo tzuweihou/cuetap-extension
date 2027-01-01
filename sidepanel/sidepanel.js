@@ -25,11 +25,22 @@ const elDuePill = document.getElementById('due-pill');
 const elTranscriptMeta = document.getElementById('transcript-meta');
 const elTranscriptList = document.getElementById('transcript-list');
 const elTranscriptSearch = document.getElementById('transcript-search');
+const elTranscriptFontDec = document.getElementById('btn-transcript-font-dec');
+const elTranscriptFontInc = document.getElementById('btn-transcript-font-inc');
 const elBackToLive = document.getElementById('btn-back-to-live');
 const elReviewWrap = document.getElementById('review-wrap');
 const elVocabSearch = document.getElementById('vocab-search');
 const elVocabCount = document.getElementById('vocab-count');
 const elVocabList = document.getElementById('vocab-list');
+const elConfirmModal = document.getElementById('confirm-modal');
+const elConfirmModalWord = document.getElementById('confirm-modal-word');
+const elConfirmCancel = document.getElementById('btn-confirm-cancel');
+const elConfirmOk = document.getElementById('btn-confirm-ok');
+
+const TRANSCRIPT_FONT_SIZES = ['sm', 'md', 'lg'];
+const TRANSCRIPT_FONT_LABELS = { sm: '精巧', md: '標準', lg: '大字' };
+const TRANSCRIPT_FONT_STORAGE_KEY = 'cuetap_transcript_font_size';
+let transcriptFontSize = 'md';
 
 const elAiProvider = document.getElementById('ai-provider');
 const elGeminiFields = document.getElementById('gemini-fields');
@@ -755,6 +766,94 @@ const MASTERY_LABELS = {
   mastered: '已熟練'
 };
 
+// --- Transcript Font Size Stepper & Vocab Delete Confirmation Modal ---
+
+let pendingConfirmResolver = null;
+let confirmModalReturnFocus = null;
+
+function resolveConfirmModal(accepted) {
+  if (!elConfirmModal) return;
+  elConfirmModal.classList.add('hidden');
+  const resolver = pendingConfirmResolver;
+  pendingConfirmResolver = null;
+  const returnFocusEl = confirmModalReturnFocus;
+  confirmModalReturnFocus = null;
+  if (returnFocusEl && returnFocusEl.isConnected && typeof returnFocusEl.focus === 'function') {
+    returnFocusEl.focus();
+  }
+  if (resolver) resolver(Boolean(accepted));
+}
+
+function confirmDeleteVocabWord(word, triggerEl) {
+  if (!elConfirmModal || !elConfirmModalWord || !elConfirmCancel || !elConfirmOk) {
+    return Promise.resolve(true);
+  }
+  if (pendingConfirmResolver) {
+    resolveConfirmModal(false);
+  }
+  confirmModalReturnFocus = triggerEl || document.activeElement;
+  elConfirmModalWord.textContent = String(word || '').trim() || '此生字';
+  elConfirmModal.classList.remove('hidden');
+  elConfirmCancel.focus();
+  return new Promise((resolve) => {
+    pendingConfirmResolver = resolve;
+  });
+}
+
+elConfirmCancel?.addEventListener('click', () => resolveConfirmModal(false));
+elConfirmOk?.addEventListener('click', () => resolveConfirmModal(true));
+elConfirmModal?.addEventListener('click', (e) => {
+  if (e.target === elConfirmModal) resolveConfirmModal(false);
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && pendingConfirmResolver) {
+    e.preventDefault();
+    e.stopPropagation();
+    resolveConfirmModal(false);
+  }
+});
+
+function applyTranscriptFontSize(sizeKey, persist = false) {
+  const safeSize = TRANSCRIPT_FONT_SIZES.includes(sizeKey) ? sizeKey : 'md';
+  transcriptFontSize = safeSize;
+  if (elTranscriptList) {
+    elTranscriptList.dataset.size = safeSize;
+  }
+  const idx = TRANSCRIPT_FONT_SIZES.indexOf(safeSize);
+  const label = TRANSCRIPT_FONT_LABELS[safeSize] || '標準';
+  if (elTranscriptFontDec) {
+    elTranscriptFontDec.disabled = idx <= 0;
+    elTranscriptFontDec.title = `縮小即時字幕字體（目前：${label}）`;
+  }
+  if (elTranscriptFontInc) {
+    elTranscriptFontInc.disabled = idx >= TRANSCRIPT_FONT_SIZES.length - 1;
+    elTranscriptFontInc.title = `放大即時字幕字體（目前：${label}）`;
+  }
+  if (persist) {
+    chrome.storage.local.set({ [TRANSCRIPT_FONT_STORAGE_KEY]: safeSize }).catch(() => {});
+  }
+}
+
+async function loadTranscriptFontSize() {
+  try {
+    const stored = await chrome.storage.local.get(TRANSCRIPT_FONT_STORAGE_KEY);
+    applyTranscriptFontSize(stored?.[TRANSCRIPT_FONT_STORAGE_KEY] || 'md', false);
+  } catch {
+    applyTranscriptFontSize('md', false);
+  }
+}
+
+elTranscriptFontDec?.addEventListener('click', () => {
+  const idx = TRANSCRIPT_FONT_SIZES.indexOf(transcriptFontSize);
+  if (idx > 0) applyTranscriptFontSize(TRANSCRIPT_FONT_SIZES[idx - 1], true);
+});
+elTranscriptFontInc?.addEventListener('click', () => {
+  const idx = TRANSCRIPT_FONT_SIZES.indexOf(transcriptFontSize);
+  if (idx >= 0 && idx < TRANSCRIPT_FONT_SIZES.length - 1) {
+    applyTranscriptFontSize(TRANSCRIPT_FONT_SIZES[idx + 1], true);
+  }
+});
+
 function renderVocab() {
   clearEl(elVocabList);
   updateDuePill();
@@ -810,6 +909,8 @@ function renderVocab() {
     del.setAttribute('aria-label', '刪除單字');
     del.appendChild(createSvgIcon('trash', 13));
     del.addEventListener('click', async () => {
+      const confirmed = await confirmDeleteVocabWord(card.word, del);
+      if (!confirmed) return;
       const resp = await chrome.runtime.sendMessage({ type: 'DELETE_VOCAB', id: card.id });
       if (resp?.ok && Array.isArray(resp.vocab)) {
         vocabList = resp.vocab;
@@ -1336,7 +1437,8 @@ async function init() {
   const [settingsResp, vocabResp, tabResp] = await Promise.all([
     chrome.runtime.sendMessage({ type: 'GET_SETTINGS' }),
     chrome.runtime.sendMessage({ type: 'GET_VOCAB' }),
-    chrome.runtime.sendMessage({ type: 'CONSUME_SIDEPANEL_TAB' })
+    chrome.runtime.sendMessage({ type: 'CONSUME_SIDEPANEL_TAB' }),
+    loadTranscriptFontSize()
   ]);
 
   if (settingsResp?.ok && settingsResp.settings) {

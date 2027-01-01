@@ -185,6 +185,11 @@
     return Math.max(0, (cTime - offsetSec) / (syncRate || 1));
   }
   let lastAutoPausedCueIdx = -1;
+  let watchModeRafId = 0;
+  let autoPauseGuardUntil = 0;
+  let suppressNextSeekedReset = false;
+  let suppressSeekedTimer = null;
+  let appliedWatchMode = 'normal';
   let slowReplayTargetStart = null;
   let slowReplayTargetEnd = null;
   let normalPlaybackRateBeforeSlow = 1;
@@ -1588,8 +1593,24 @@
       });
       video.addEventListener('seeked', () => {
         if (video !== activeVideo) return;
+        if (suppressNextSeekedReset) {
+          suppressNextSeekedReset = false;
+          clearTimeout(suppressSeekedTimer);
+          lastReportedVideoTime = video.currentTime;
+          renderCurrentSubtitle(false);
+          return;
+        }
         lastAutoPausedCueIdx = -1;
+        autoPauseGuardUntil = 0;
         onVideoTimeUpdate(true);
+      });
+      video.addEventListener('pause', () => {
+        if (video !== activeVideo) return;
+        stopWatchModeLoop();
+      });
+      video.addEventListener('ended', () => {
+        if (video !== activeVideo) return;
+        stopWatchModeLoop();
       });
       video.addEventListener('emptied', () => {
         if (video !== activeVideo || IS_YOUTUBE_PAGE) return;
@@ -1657,7 +1678,7 @@
       video.addEventListener('play', () => {
         if (video !== activeVideo) return;
         registerVideoFrameWithBackend();
-        if (Date.now() < popoverPauseGuardUntil || Date.now() < hoverPauseGuardUntil) {
+        if (Date.now() < popoverPauseGuardUntil || Date.now() < hoverPauseGuardUntil || Date.now() < autoPauseGuardUntil) {
           video.pause();
           return;
         }
@@ -1666,6 +1687,7 @@
           pausedByHover = false;
           if (isPointerOverSubBox) hoverUserUnpaused = true;
         }
+        syncWatchModeLoop();
       });
     }
 
@@ -1692,9 +1714,65 @@
     syncNativeSubtitleVisibility();
     applyOverlaySettings();
     renderCurrentSubtitle(true);
+    syncWatchModeLoop();
   }
 
   let lastReportedVideoTime = -1;
+
+  function stopWatchModeLoop() {
+    if (watchModeRafId) {
+      cancelAnimationFrame(watchModeRafId);
+      watchModeRafId = 0;
+    }
+  }
+
+  function needsPrecisionWatchLoop() {
+    return Boolean(
+      settings.enabled &&
+        (settings.watchMode === 'auto-pause' || settings.watchMode === 'repeat') &&
+        activeVideo &&
+        activeVideo.isConnected &&
+        !activeVideo.paused &&
+        !activeVideo.ended
+    );
+  }
+
+  function watchModeRafTick() {
+    watchModeRafId = 0;
+    if (!needsPrecisionWatchLoop()) return;
+    onVideoTimeUpdate(false);
+    if (needsPrecisionWatchLoop()) {
+      watchModeRafId = requestAnimationFrame(watchModeRafTick);
+    }
+  }
+
+  function syncWatchModeLoop() {
+    if (needsPrecisionWatchLoop()) {
+      if (!watchModeRafId) {
+        watchModeRafId = requestAnimationFrame(watchModeRafTick);
+      }
+    } else {
+      stopWatchModeLoop();
+    }
+  }
+
+  function markInternalWatchSeek() {
+    suppressNextSeekedReset = true;
+    clearTimeout(suppressSeekedTimer);
+    suppressSeekedTimer = setTimeout(() => {
+      suppressNextSeekedReset = false;
+    }, 450);
+  }
+
+  function getEffectiveCueEnd(cues, cueIndex) {
+    const cue = cues[cueIndex];
+    if (!cue) return 0;
+    const nextCue = cues[cueIndex + 1];
+    if (nextCue && nextCue.start > cue.start + 0.05 && nextCue.start < cue.end) {
+      return nextCue.start;
+    }
+    return cue.end;
+  }
 
   function onVideoTimeUpdate(fromSeek = false) {
     if (!activeVideo || !settings.enabled) return;
@@ -1722,17 +1800,25 @@
     lastReportedVideoTime = currentTime;
 
     const idx = Parser.findActiveCueIndex(cues, currentTime, offsetSec, syncRate);
+    const cueTime = videoToCueTime(currentTime);
+    const playbackRate = Math.max(0.25, Math.min(4, Number(activeVideo.playbackRate) || 1));
+    const effectiveRate = playbackRate * (Number.isFinite(syncRate) && syncRate > 0 ? syncRate : 1);
+    const boundaryLeadSec = Math.min(0.14, Math.max(0.045, 0.045 * effectiveRate));
 
-    // Watch Mode: Repeat current cue
+    // Watch Mode: Repeat current cue with precision rAF boundary & internal seek guard
     if (!isSeek && settings.watchMode === 'repeat' && lastCueIndex >= 0 && cues[lastCueIndex]) {
       const prevCue = cues[lastCueIndex];
-      if (videoToCueTime(currentTime) >= prevCue.end - 0.08 && !activeVideo.paused) {
-        activeVideo.currentTime = Math.max(0, cueToVideoTime(prevCue.start) + 0.02);
+      const effectiveEnd = getEffectiveCueEnd(cues, lastCueIndex);
+      if (cueTime >= effectiveEnd - boundaryLeadSec && !activeVideo.paused) {
+        const restartVideoTime = Math.max(0, cueToVideoTime(prevCue.start) + 0.02);
+        markInternalWatchSeek();
+        activeVideo.currentTime = restartVideoTime;
+        lastReportedVideoTime = restartVideoTime;
         return;
       }
     }
 
-    // Watch Mode: Auto-pause at end of each cue
+    // Watch Mode: Auto-pause strictly inside the finished cue (prevents 250ms timeupdate overshoot into blank/next cue)
     if (
       !isSeek &&
       settings.watchMode === 'auto-pause' &&
@@ -1741,9 +1827,24 @@
       cues[lastCueIndex]
     ) {
       const prevCue = cues[lastCueIndex];
-      if (videoToCueTime(currentTime) >= prevCue.end - 0.06 && !activeVideo.paused) {
+      const effectiveEnd = getEffectiveCueEnd(cues, lastCueIndex);
+      if (cueTime >= effectiveEnd - boundaryLeadSec && !activeVideo.paused) {
         lastAutoPausedCueIdx = lastCueIndex;
+        autoPauseGuardUntil = Date.now() + 250;
         activeVideo.pause();
+        stopWatchModeLoop();
+        const cueSpan = Math.max(0, effectiveEnd - prevCue.start);
+        const safeCueTime =
+          cueSpan > 0.14 ? effectiveEnd - 0.05 : prevCue.start + cueSpan * 0.5;
+        if (cueTime > effectiveEnd - 0.025 || idx !== lastCueIndex) {
+          const safeVideoTime = Math.max(0, cueToVideoTime(safeCueTime));
+          markInternalWatchSeek();
+          activeVideo.currentTime = safeVideoTime;
+          lastReportedVideoTime = safeVideoTime;
+        }
+        if (ui?.subBox?.classList.contains('empty') || ui?.origLine?.dataset.raw !== prevCue.text) {
+          renderCurrentSubtitle(true);
+        }
         return;
       }
     }
@@ -4701,6 +4802,12 @@
     };
     ui.modeBtn.textContent = modeLabels[activeWatchMode] || '一般';
     ui.modeBtn.classList.toggle('active', activeWatchMode !== 'normal');
+    if (activeWatchMode !== appliedWatchMode) {
+      appliedWatchMode = activeWatchMode;
+      lastAutoPausedCueIdx = -1;
+      autoPauseGuardUntil = 0;
+    }
+    syncWatchModeLoop();
     syncNativeSubtitleVisibility();
   }
 
@@ -5726,6 +5833,10 @@
           }
           return;
         }
+      }
+
+      if (e.code === 'Space' || e.code === 'KeyK') {
+        autoPauseGuardUntil = 0;
       }
 
       if (siteDisabled || !settings.enabled || !settings.shortcutsEnabled || !activeVideo) return;
