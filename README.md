@@ -9,8 +9,9 @@
 </p>
 
 <p align="center">
+  <a href="https://portaly.cc/cuetap/support"><img src="https://img.shields.io/badge/Portaly-請開發者喝杯咖啡-4285F4?style=for-the-badge&logo=heart&logoColor=fff" alt="Portaly Sponsor"></a>
   <img src="https://img.shields.io/badge/Manifest-V3-34A853?style=for-the-badge" alt="Manifest V3">
-  <img src="https://img.shields.io/badge/Chrome%20%26%20Edge-Ready-4285F4?style=for-the-badge" alt="Chrome & Edge">
+  <img src="https://img.shields.io/badge/Chrome%20%26%20Edge-Ready-0EA5E9?style=for-the-badge" alt="Chrome & Edge">
   <img src="https://img.shields.io/badge/License-MIT-blue?style=for-the-badge" alt="MIT License">
 </p>
 
@@ -81,11 +82,11 @@ cuetap-extension/
 
 ---
 
-## 支持開發 / Feedback
+## 支持開發 / Sponsor
 
-CueTap 完全免費開源、無廣告。如果你喜歡這個擴充功能，歡迎在 GitHub 給顆星星或提交建議！
+CueTap 完全免費開源、無廣告。如果你喜歡這個擴充功能，歡迎透過以下方式請開發者喝杯咖啡，支持後續功能更新與維護：
 
-> 開發者啟用贊助連結：申請完成後，只需於 [`shared/constants.js`](shared/constants.js) 的 `SUPPORT_LINKS` 填入 Portaly（台灣推薦）或 Buy Me a Coffee 網址，側欄贊助按鈕即自動顯示。
+- **Portaly 傳送門（支援台灣／國際信用卡、LINE Pay）**：https://portaly.cc/cuetap/support
 
 ---
 

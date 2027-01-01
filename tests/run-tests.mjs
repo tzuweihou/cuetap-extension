@@ -1519,7 +1519,9 @@ for (const assetName of [
   assert.ok(fs.existsSync(path.join(ROOT, 'store-assets', assetName)), `Missing store asset: store-assets/${assetName}`);
 }
 
-console.log('✅ All 42 CueTap v1.9.4 store-release verification suites passed!');
+assert.equal(SUPPORT_LINKS.portaly, 'https://portaly.cc/cuetap/support', 'Portaly support URL must match live page');
+
+console.log('✅ All 42 CueTap v1.9.5 store-release verification suites passed!');
 
 
 
