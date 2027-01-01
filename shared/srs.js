@@ -13,6 +13,18 @@ export function sanitizeThumbnail(raw) {
   return s;
 }
 
+export function sanitizeVideoUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s || s.length > 2048) return '';
+  try {
+    const u = new URL(s);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+    return u.toString();
+  } catch {
+    return '';
+  }
+}
+
 export function createCard({
   word,
   normalizedWord,
@@ -41,7 +53,7 @@ export function createCard({
     sentenceTranslation: String(sentenceTranslation || '').trim(),
     sourceLang: sourceLang || 'en',
     videoTitle: String(videoTitle || '').trim(),
-    videoUrl: String(videoUrl || '').trim(),
+    videoUrl: sanitizeVideoUrl(videoUrl),
     timestamp: Number(timestamp) || 0,
     thumbnail: sanitizeThumbnail(thumbnail),
     createdAt: now,

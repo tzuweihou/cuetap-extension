@@ -132,6 +132,12 @@
     return false;
   }
 
+  function capSetOrMap(col, maxSize = 60) {
+    if (col.size <= maxSize) return;
+    const oldest = col.keys().next().value;
+    if (oldest !== undefined) col.delete(oldest);
+  }
+
   function recordYouTubePotFromUrl(url) {
     try {
       if (!url || !url.includes('/api/timedtext')) return;
@@ -141,6 +147,7 @@
       const potc = u.searchParams.get('potc') || '';
       if (vid && pot) {
         lastYtPotByVideo.set(vid, { pot, potc });
+        capSetOrMap(lastYtPotByVideo, 50);
       }
     } catch {
       // Ignore
@@ -183,8 +190,10 @@
         ytVideoId = u.searchParams.get('v') || '';
         if (ytVideoId) {
           capturedTimedTextVideos.add(ytVideoId);
+          capSetOrMap(capturedTimedTextVideos, 60);
           if (capturedLang) {
             capturedYtLangByVideo.set(ytVideoId, normalizeYtBaseLang(capturedLang));
+            capSetOrMap(capturedYtLangByVideo, 60);
           }
           cachedPayloadByYtVideo.set(ytVideoId, {
             url: String(url || ''),
@@ -193,10 +202,7 @@
             sourceType,
             text
           });
-          if (cachedPayloadByYtVideo.size > 15) {
-            const oldest = cachedPayloadByYtVideo.keys().next().value;
-            cachedPayloadByYtVideo.delete(oldest);
-          }
+          capSetOrMap(cachedPayloadByYtVideo, 15);
         }
       }
     } catch {

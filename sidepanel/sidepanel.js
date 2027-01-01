@@ -857,7 +857,11 @@ elVocabSearch.addEventListener('input', renderVocab);
 
 document.getElementById('btn-export-anki').addEventListener('click', () => {
   if (!vocabList.length) return;
-  const csvEscape = (v) => `"${String(v || '').replace(/"/g, '""')}"`;
+  const csvEscape = (v) => {
+    let s = String(v || '');
+    if (/^[=+@\t\r]/.test(s)) s = `'${s}`;
+    return `"${s.replace(/"/g, '""')}"`;
+  };
   const rows = [
     ['Word', 'Phonetic', 'Meaning', 'Sentence', 'Translation', 'Source'].join(','),
     ...vocabList.map((c) =>
@@ -1163,6 +1167,10 @@ elImportBackupInput?.addEventListener('change', async () => {
   const file = elImportBackupInput.files?.[0];
   elImportBackupInput.value = '';
   if (!file) return;
+  if (file.size > 10 * 1024 * 1024) {
+    setBackupMsg('還原失敗：備份檔超過 10 MB 上限，請確認檔案是否正確', true);
+    return;
+  }
   try {
     const text = await file.text();
     const parsed = JSON.parse(text);
@@ -1266,7 +1274,7 @@ chrome.runtime.onMessage.addListener((msg) => {
   } else if (msg.type === 'AUTO_SYNC_STATUS') {
     if (msg.state === 'capturing') {
       if (elSpAutoSyncBtn) elSpAutoSyncBtn.disabled = true;
-      if (elSpAutoSyncLabel) elSpAutoSyncLabel.textContent = `收音中(${msg.durationSec || 10}s)`;
+      if (elSpAutoSyncLabel) elSpAutoSyncLabel.textContent = `收音中(${msg.durationSec || 12}s)`;
       setSyncStatusLine('正在靜默聆聽影片對話，請保持影片正常播放…');
     } else if (msg.state === 'analyzing') {
       if (elSpAutoSyncLabel) elSpAutoSyncLabel.textContent = '比對中…';
@@ -1275,6 +1283,10 @@ chrome.runtime.onMessage.addListener((msg) => {
       if (elSpAutoSyncBtn) elSpAutoSyncBtn.disabled = false;
       if (elSpAutoSyncLabel) elSpAutoSyncLabel.textContent = t('autoSyncBtn', '自動對軸');
     }
+  } else if (msg.type === 'SETTINGS_CHANGED' && msg.settings) {
+    // Merge non-secret updates (e.g. site filter toggled from popup) while preserving local API keys
+    settings = { ...settings, ...msg.settings };
+    renderDisabledSites();
   } else if (msg.type === 'VOCAB_UPDATED') {
     loadVocab();
   } else if (msg.type === 'SWITCH_SIDEPANEL_TAB' && msg.tab) {

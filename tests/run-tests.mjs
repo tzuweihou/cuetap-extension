@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { createCard, getCardMastery, previewIntervals, reviewCard, isDue, sanitizeThumbnail } from '../shared/srs.js';
+import { createCard, getCardMastery, previewIntervals, reviewCard, isDue, sanitizeThumbnail, sanitizeVideoUrl } from '../shared/srs.js';
 
 const require = createRequire(import.meta.url);
 const Parser = require('../content/subtitle-parser.js');
@@ -1545,7 +1545,82 @@ assert.ok(
   'Overlay must implement 4-state subtitle display cycle (雙/原/譯/隱) while keeping toolbar reachable when hidden'
 );
 
-console.log('✅ All 43 CueTap v1.9.6 store-release verification suites passed!');
+// 44. v1.9.7 security audit hardening & bug fixes
+assert.equal(sanitizeVideoUrl('https://www.youtube.com/watch?v=abc'), 'https://www.youtube.com/watch?v=abc', 'Valid HTTPS videoUrl allowed');
+assert.equal(sanitizeVideoUrl('javascript:alert(1)'), '', 'javascript: videoUrl must be blocked');
+assert.equal(sanitizeVideoUrl('data:text/html,<script>alert(1)</script>'), '', 'data: videoUrl must be blocked');
+assert.equal(sanitizeVideoUrl('file:///etc/passwd'), '', 'file: videoUrl must be blocked');
+
+const safeCard = createCard({ word: 'test', meaning: '測試', videoUrl: 'javascript:alert(1)' });
+assert.equal(safeCard.videoUrl, '', 'createCard must strip unsafe videoUrl schemes');
+
+assert.equal(
+  Parser.decodeEntities('Hello &#65; &#99999999; &#xFFFFFF;'),
+  'Hello A &#99999999; &#xFFFFFF;',
+  'decodeEntities must not throw RangeError on out-of-range code points'
+);
+assert.equal(Parser.formatSrtTime(1.9996), '00:00:02,000', 'formatSrtTime must carry millisecond rounding cleanly');
+assert.equal(Parser.formatSrtTime(59.9996), '00:01:00,000', 'formatSrtTime must carry minute rounding cleanly');
+
+const parserSrc44 = fs.readFileSync(path.join(ROOT, 'content/subtitle-parser.js'), 'utf8');
+assert.equal(
+  (parserSrc44.match(/function normalizeCues\(/g) || []).length,
+  1,
+  'normalizeCues must only be declared once (no dead-code shadowing)'
+);
+const trimmedOverlap = Parser.normalizeCues([
+  { start: 1.0, end: 5.0, text: 'First line' },
+  { start: 2.5, end: 4.5, text: 'Second line' }
+]);
+assert.ok(
+  trimmedOverlap[0].end < 2.5,
+  `Overlapping sequential cue must be trimmed before next cue starts (got ${trimmedOverlap[0].end})`
+);
+
+const swSrc44 = fs.readFileSync(path.join(ROOT, 'background/service-worker.js'), 'utf8');
+assert.ok(
+  swSrc44.includes('sender?.id && sender.id !== chrome.runtime.id') &&
+    swSrc44.includes('function isExtensionUiSender(sender)') &&
+    swSrc44.includes('function sanitizeSettingsForContent(settings)') &&
+    swSrc44.includes('CONTENT_ALLOWED_SETTING_KEYS') &&
+    swSrc44.includes('function isPrivateOrLocalHost(') &&
+    swSrc44.includes('function validateOpenAiBaseUrl(') &&
+    swSrc44.includes('function looksLikeSubtitleContent(') &&
+    swSrc44.includes("credentials: sameOrigin ? 'same-origin' : 'omit'") &&
+    swSrc44.includes('if (inFlightAutoSyncTabs.size > 0)') &&
+    swSrc44.includes("case 'AUTHORIZE_WEB_FULLSCREEN':"),
+  'service-worker.js must enforce sender privilege separation, secret stripping, SSRF protection, OpenAI URL validation, global offscreen lock, and Web Fullscreen token authorization'
+);
+
+const overlay44 = fs.readFileSync(path.join(ROOT, 'content/overlay.js'), 'utf8');
+assert.ok(
+  overlay44.includes('consumeAuthorizedWebFsToken(data.token, data.active)') &&
+    overlay44.includes("type: 'AUTHORIZE_WEB_FULLSCREEN'") &&
+    overlay44.includes('let popoverReqSeq = 0;') &&
+    overlay44.includes("if (reqSeq !== popoverReqSeq || ui.popover.classList.contains('hidden')) return;") &&
+    overlay44.includes("sentenceTranslation: g.translation || translationMap.get(sentence) || ''") &&
+    overlay44.includes('message.settings.geminiModel !== settings.geminiModel') &&
+    !overlay44.includes('message.settings.aiModel') &&
+    overlay44.includes('r.audioUrl && /^https:\\/\\//i.test(String(r.audioUrl))') &&
+    overlay44.includes('file.size > 5 * 1024 * 1024'),
+  'overlay.js must enforce authenticated Web Fullscreen tokens, popover race guards, Grammar Card sentenceTranslation, model cache invalidation, HTTPS audio check, and 5MB upload limit'
+);
+
+const popupJs44 = fs.readFileSync(path.join(ROOT, 'popup/popup.js'), 'utf8');
+const spJs44 = fs.readFileSync(path.join(ROOT, 'sidepanel/sidepanel.js'), 'utf8');
+assert.ok(
+  popupJs44.includes('function savePatchDebounced(') &&
+    popupJs44.includes("window.addEventListener('pagehide', flushPendingSliderPatch)"),
+  'popup.js must debounce slider saves and flush on pagehide'
+);
+assert.ok(
+  spJs44.includes('/^[=+@\\t\\r]/.test(s)') &&
+    spJs44.includes('file.size > 10 * 1024 * 1024') &&
+    spJs44.includes("msg.type === 'SETTINGS_CHANGED'"),
+  'sidepanel.js must neutralize CSV formula injection, cap backup uploads at 10MB, and sync SETTINGS_CHANGED'
+);
+
+console.log('✅ All 44 CueTap v1.9.7 security & store-release verification suites passed!');
 
 
 

@@ -1,5 +1,5 @@
 import { DEFAULT_SETTINGS, LEGACY_STORAGE_KEYS, STORAGE_KEYS, isSiteDisabled, normalizeSiteDomain } from '../shared/constants.js';
-import { createCard, getCardMastery, reviewCard, sanitizeThumbnail } from '../shared/srs.js';
+import { createCard, getCardMastery, reviewCard, sanitizeThumbnail, sanitizeVideoUrl } from '../shared/srs.js';
 import {
   alignByTranscriptMatch,
   alignByVadCorrelation,
@@ -11,12 +11,190 @@ import {
 const CACHE_KEY = 'cuetap_trans_cache_v1';
 const FURIGANA_CACHE_KEY = 'cuetap_furigana_cache_v1';
 const MAX_CACHE_ENTRIES = 600;
+const MAX_SUBTITLE_FETCH_BYTES = 4 * 1024 * 1024;
 const SECRET_SETTING_KEYS = new Set(['geminiApiKey', 'groqApiKey', 'openaiApiKey']);
+const CONTENT_ALLOWED_SETTING_KEYS = new Set(['watchMode', 'subtitleDisplayMode', 'showTranslation']);
+const ALLOWED_AI_PROVIDERS = new Set(['free', 'gemini', 'groq', 'openai', 'chrome-ai']);
+const ALLOWED_THEMES = new Set(['classic', 'cinema', 'amber', 'custom', 'comic', 'high-contrast']);
+const ALLOWED_WATCH_MODES = new Set(['normal', 'auto-pause', 'repeat', 'blur-trans', 'blur-orig', 'listening']);
+const ALLOWED_DISPLAY_MODES = new Set(['bilingual', 'orig-only', 'trans-only', 'hidden']);
 const OFFSCREEN_URL = 'offscreen/audio-sync.html';
 
 const activeVideoFrameByTab = new Map();
 const activeCueByTab = new Map();
 const inFlightAutoSyncTabs = new Set();
+
+function isExtensionUiSender(sender) {
+  if (!sender || sender.id !== chrome.runtime.id) return false;
+  if (sender.tab) return false;
+  const url = String(sender.url || '');
+  return url.startsWith(chrome.runtime.getURL(''));
+}
+
+function sanitizeSettingsForContent(settings) {
+  const safe = {};
+  for (const [k, v] of Object.entries(settings || {})) {
+    if (!SECRET_SETTING_KEYS.has(k)) {
+      safe[k] = v;
+    }
+  }
+  safe.hasAiConfigured = hasAiConfigured(settings || {});
+  return safe;
+}
+
+function isPrivateOrLocalHost(rawHost) {
+  const host = String(rawHost || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host === '::' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    return true;
+  }
+  // IPv4 literal checks (127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 0.0.0.0/8, 100.64.0.0/10)
+  const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4) {
+    const a = Number(ipv4[1]);
+    const b = Number(ipv4[2]);
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+  }
+  // IPv6 private/link-local/mapped-v4 prefixes
+  if (host.includes(':')) {
+    if (/^(fe[89ab]|fc|fd|::ffff:127\.|::ffff:10\.|::ffff:192\.168\.|::ffff:169\.254\.)/i.test(host)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function validateOpenAiBaseUrl(rawUrl) {
+  const s = String(rawUrl || 'https://api.openai.com/v1').trim();
+  let u;
+  try {
+    u = new URL(s);
+  } catch {
+    throw new Error('無效的 API Base URL 格式');
+  }
+  if (u.username || u.password) {
+    throw new Error('API Base URL 不允許包含帳號或密碼');
+  }
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const isLocal = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && isLocal)) {
+    throw new Error('API Base URL 必須使用 HTTPS（僅本機 localhost 允許 HTTP）');
+  }
+  return u.toString().replace(/\/+$/, '');
+}
+
+function looksLikeSubtitleContent(rawText) {
+  const cleaned = String(rawText || '')
+    .replace(/^\uFEFF/, '')
+    .replace(/^\)\]\}'\s*/, '')
+    .trimStart();
+  if (cleaned.length < 12) return false;
+  const head = cleaned.slice(0, 2500);
+  if (head.startsWith('WEBVTT')) return true;
+  if (/\d{1,2}:\d{2}(?::\d{2})?[.,]\d{2,3}\s*-->\s*\d{1,2}:\d{2}(?::\d{2})?[.,]\d{2,3}/.test(head)) {
+    return true;
+  }
+  if (head.includes('[Script Info]') && cleaned.includes('Dialogue:')) return true;
+  if (
+    head.startsWith('<') &&
+    (head.includes('<transcript') || head.includes('<timedtext') || head.includes('<tt') || head.includes('<text '))
+  ) {
+    return true;
+  }
+  if (
+    head.startsWith('{') &&
+    (head.includes('"wireMagic"') || (cleaned.includes('"events"') && cleaned.includes('"tStartMs"')))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isValidHexColor(val) {
+  return typeof val === 'string' && /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(val.trim());
+}
+
+function sanitizeSettingPatch(rawPatch, { allowSecrets = true, allowedKeys = null } = {}) {
+  const clean = {};
+  if (!rawPatch || typeof rawPatch !== 'object' || Array.isArray(rawPatch)) return clean;
+
+  for (const [k, v] of Object.entries(rawPatch)) {
+    if (!Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, k)) continue;
+    if (!allowSecrets && SECRET_SETTING_KEYS.has(k)) continue;
+    if (allowedKeys && !allowedKeys.has(k)) continue;
+
+    const defVal = DEFAULT_SETTINGS[k];
+    if (k === 'disabledSites') {
+      if (Array.isArray(v)) {
+        clean[k] = [...new Set(v.slice(0, 300).map((d) => normalizeSiteDomain(d)).filter(Boolean))];
+      }
+      continue;
+    }
+    if (k === 'openaiBaseUrl') {
+      if (typeof v === 'string' && v.trim()) {
+        clean[k] = validateOpenAiBaseUrl(v);
+      } else {
+        clean[k] = DEFAULT_SETTINGS.openaiBaseUrl;
+      }
+      continue;
+    }
+    if (k === 'aiProvider') {
+      if (typeof v === 'string' && ALLOWED_AI_PROVIDERS.has(v)) clean[k] = v;
+      continue;
+    }
+    if (k === 'theme') {
+      if (typeof v === 'string' && ALLOWED_THEMES.has(v)) clean[k] = v;
+      continue;
+    }
+    if (k === 'watchMode') {
+      if (typeof v === 'string' && ALLOWED_WATCH_MODES.has(v)) clean[k] = v;
+      continue;
+    }
+    if (k === 'subtitleDisplayMode') {
+      if (typeof v === 'string' && ALLOWED_DISPLAY_MODES.has(v)) clean[k] = v;
+      continue;
+    }
+    if (k === 'customOrigColor' || k === 'customTransColor' || k === 'customBgColor') {
+      if (isValidHexColor(v)) clean[k] = v.trim();
+      continue;
+    }
+    if (typeof defVal === 'boolean') {
+      if (typeof v === 'boolean') clean[k] = v;
+      continue;
+    }
+    if (typeof defVal === 'number') {
+      const n = Number(v);
+      if (!Number.isFinite(n)) continue;
+      if (k === 'fontSize') clean[k] = Math.max(12, Math.min(48, Math.round(n)));
+      else if (k === 'translationScale') clean[k] = Math.max(0.5, Math.min(1.5, n));
+      else if (k === 'subtitleLineGap') clean[k] = Math.max(0, Math.min(24, Math.round(n)));
+      else if (k === 'customBgOpacity') clean[k] = Math.max(0, Math.min(95, Math.round(n)));
+      else if (k === 'customBlur') clean[k] = Math.max(0, Math.min(40, Math.round(n)));
+      else if (k === 'slowPlaybackRate') clean[k] = Math.max(0.25, Math.min(1.5, n));
+      else clean[k] = n;
+      continue;
+    }
+    if (typeof defVal === 'string') {
+      if (typeof v === 'string') {
+        clean[k] = v.trim().slice(0, SECRET_SETTING_KEYS.has(k) ? 512 : 128);
+      }
+    }
+  }
+  return clean;
+}
 
 function buildWordLevels(vocab) {
   const map = {};
@@ -541,7 +719,7 @@ async function callOpenAICompatibleJson({
   jsonSchema = null,
   maxTokens = 900
 }) {
-  const base = String(baseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '');
+  const base = validateOpenAiBaseUrl(baseUrl || 'https://api.openai.com/v1');
   const isGroqGptOss = providerLabel === 'Groq' && /gpt-oss/i.test(String(model || ''));
 
   const send = async (mode) => {
@@ -572,14 +750,18 @@ async function callOpenAICompatibleJson({
     } else if (mode === 'json_basic') {
       body.response_format = { type: 'json_object' };
     }
-    return fetch(`${base}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey.trim()}`
+    return fetchWithTimeout(
+      `${base}/chat/completions`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey.trim()}`
+        },
+        body: JSON.stringify(body)
       },
-      body: JSON.stringify(body)
-    });
+      25000
+    );
   };
 
   const modes = jsonSchema ? ['schema', 'json', 'json_basic', 'plain'] : ['json', 'json_basic', 'plain'];
@@ -613,14 +795,18 @@ async function callGeminiJson(prompt, settings, { geminiSchema = null, maxTokens
     if (withSchema && geminiSchema) {
       generationConfig.responseSchema = geminiSchema;
     }
-    return fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig
-      })
-    });
+    return fetchWithTimeout(
+      endpoint,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig
+        })
+      },
+      25000
+    );
   };
   let resp = await sendGemini(Boolean(geminiSchema));
   if (resp.status === 400 && geminiSchema) {
@@ -851,7 +1037,11 @@ async function translateBatchWithSettings(texts, settings) {
 async function lookupEnglishDictionary(word) {
   if (!/^[a-zA-Z][a-zA-Z'-]{0,30}$/.test(word)) return null;
   try {
-    const resp = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(word.toLowerCase())}`);
+    const resp = await fetchWithTimeout(
+      `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(word.toLowerCase())}`,
+      {},
+      6000
+    );
     if (!resp.ok) return null;
     const data = await resp.json();
     const first = Array.isArray(data) ? data[0] : null;
@@ -1410,7 +1600,7 @@ async function handleQuickGloss(payload) {
 
 async function fetchJapaneseTokenReading(kanjiWord) {
   const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=ja&tl=ja&dt=rm&q=${encodeURIComponent(kanjiWord)}`;
-  const resp = await fetch(url);
+  const resp = await fetchWithTimeout(url, {}, 6000);
   if (!resp.ok) return '';
   const data = await resp.json();
   const romaji = data?.[0]?.[0]?.[3] || data?.[0]?.[1]?.[3] || '';
@@ -1804,7 +1994,7 @@ async function transcribeWithGroqWhisper(audioBase64, mimeType, settings, langHi
 }
 
 async function transcribeWithOpenAiWhisper(audioBase64, mimeType, settings, langHint) {
-  const base = (settings.openaiBaseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '');
+  const base = validateOpenAiBaseUrl(settings.openaiBaseUrl || 'https://api.openai.com/v1');
   return postWhisperTranscription(
     `${base}/audio/transcriptions`,
     settings.openaiApiKey,
@@ -1926,8 +2116,13 @@ async function handleRunAutoSync(message, sender) {
   if (tabId == null) {
     return { ok: false, error: '找不到作用中的影片分頁' };
   }
-  if (inFlightAutoSyncTabs.has(tabId)) {
-    return { ok: false, error: '正在進行自動對軸中，請稍候幾秒…' };
+  if (inFlightAutoSyncTabs.size > 0) {
+    return {
+      ok: false,
+      error: inFlightAutoSyncTabs.has(tabId)
+        ? '正在進行自動對軸中，請稍候幾秒…'
+        : '另一個分頁正在執行自動對軸，請待完成後再試…'
+    };
   }
 
   inFlightAutoSyncTabs.add(tabId);
@@ -2330,26 +2525,44 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (sender?.id && sender.id !== chrome.runtime.id) {
+    return;
+  }
+  const fromUi = isExtensionUiSender(sender);
+
   (async () => {
     try {
       switch (message?.type) {
         case 'GET_SETTINGS': {
           const settings = await getSettings();
           const topHost = normalizeSiteDomain(sender?.tab?.url || '');
-          sendResponse({ ok: true, settings, topHost });
+          sendResponse({
+            ok: true,
+            settings: fromUi ? settings : sanitizeSettingsForContent(settings),
+            topHost
+          });
           return;
         }
         case 'UPDATE_SETTINGS': {
           const current = await getSettings();
-          const next = { ...current, ...(message.payload || {}) };
+          const cleanPatch = fromUi
+            ? sanitizeSettingPatch(message.payload, { allowSecrets: true })
+            : sanitizeSettingPatch(message.payload, {
+                allowSecrets: false,
+                allowedKeys: CONTENT_ALLOWED_SETTING_KEYS
+              });
+          const next = { ...current, ...cleanPatch };
           await chrome.storage.local.set({ [STORAGE_KEYS.SETTINGS]: next });
-          await broadcastToAllTabs({ type: 'SETTINGS_CHANGED', settings: next });
-          sendResponse({ ok: true, settings: next });
+          const safeNext = sanitizeSettingsForContent(next);
+          await broadcastToAllTabs({ type: 'SETTINGS_CHANGED', settings: safeNext });
+          chrome.runtime.sendMessage({ type: 'SETTINGS_CHANGED', settings: safeNext }).catch(() => {});
+          sendResponse({ ok: true, settings: fromUi ? next : safeNext });
           return;
         }
         case 'TRANSLATE_BATCH': {
           const settings = await getSettings();
-          const translations = await translateBatchWithSettings(message.texts || [], settings);
+          const texts = Array.isArray(message.texts) ? message.texts.slice(0, 30) : [];
+          const translations = await translateBatchWithSettings(texts, settings);
           sendResponse({ ok: true, translations });
           return;
         }
@@ -2374,23 +2587,81 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           return;
         }
         case 'FETCH_SUBTITLE_URL': {
-          const url = String(message.url || '');
-          if (!/^https?:\/\//i.test(url)) {
+          const rawUrl = String(message.url || '').trim();
+          let parsedUrl;
+          try {
+            parsedUrl = new URL(rawUrl);
+          } catch {
+            sendResponse({ ok: false, error: 'Invalid URL' });
+            return;
+          }
+          if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
             sendResponse({ ok: false, error: 'Unsupported URL scheme' });
             return;
           }
-          const resp = await fetchWithTimeout(url, {}, 15000);
+          if (parsedUrl.username || parsedUrl.password || isPrivateOrLocalHost(parsedUrl.hostname)) {
+            sendResponse({ ok: false, error: 'Blocked private or credentialed URL' });
+            return;
+          }
+
+          // Only attach same-origin credentials when the target shares origin with the requesting frame/tab
+          let sameOrigin = false;
+          try {
+            const senderOrigin = new URL(sender?.url || sender?.tab?.url || '').origin;
+            sameOrigin = Boolean(senderOrigin && senderOrigin === parsedUrl.origin);
+          } catch {
+            sameOrigin = false;
+          }
+
+          const resp = await fetchWithTimeout(
+            parsedUrl.toString(),
+            { credentials: sameOrigin ? 'same-origin' : 'omit' },
+            15000
+          );
           if (!resp.ok) {
             sendResponse({ ok: false, error: `HTTP ${resp.status}` });
             return;
           }
+          const ct = (resp.headers.get('content-type') || '').toLowerCase();
+          if (
+            ct.includes('text/html') ||
+            ct.includes('javascript') ||
+            ct.startsWith('image/') ||
+            ct.startsWith('video/') ||
+            ct.startsWith('audio/')
+          ) {
+            sendResponse({ ok: false, error: 'Unsupported subtitle content-type' });
+            return;
+          }
+          const cl = Number(resp.headers.get('content-length') || 0);
+          if (cl > MAX_SUBTITLE_FETCH_BYTES) {
+            sendResponse({ ok: false, error: 'Subtitle payload too large' });
+            return;
+          }
           const text = await resp.text();
+          if (text.length > MAX_SUBTITLE_FETCH_BYTES) {
+            sendResponse({ ok: false, error: 'Subtitle payload too large' });
+            return;
+          }
+          if (!looksLikeSubtitleContent(text)) {
+            sendResponse({ ok: false, error: 'Response is not a recognized subtitle format' });
+            return;
+          }
           sendResponse({ ok: true, text, contentType: resp.headers.get('content-type') || '' });
           return;
         }
         case 'GET_VOCAB': {
           const vocab = await getVocab();
-          sendResponse({ ok: true, vocab, wordLevels: buildWordLevels(vocab) });
+          const wordLevels = buildWordLevels(vocab);
+          if (!fromUi) {
+            sendResponse({
+              ok: true,
+              words: vocab.map((c) => c.normalizedWord),
+              wordLevels
+            });
+            return;
+          }
+          sendResponse({ ok: true, vocab, wordLevels });
           return;
         }
         case 'SAVE_VOCAB': {
@@ -2402,6 +2673,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             return;
           }
           const cleanThumb = sanitizeThumbnail(p.thumbnail);
+          const cleanVideoUrl = sanitizeVideoUrl(p.videoUrl || sender?.tab?.url || '');
           const existingIdx = vocab.findIndex((c) => c.normalizedWord === norm);
           let savedCard;
           if (existingIdx >= 0) {
@@ -2414,7 +2686,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               sentence: p.sentence || vocab[existingIdx].sentence,
               sentenceTranslation: p.sentenceTranslation || vocab[existingIdx].sentenceTranslation,
               videoTitle: p.videoTitle || vocab[existingIdx].videoTitle,
-              videoUrl: p.videoUrl || vocab[existingIdx].videoUrl,
+              videoUrl: cleanVideoUrl || sanitizeVideoUrl(vocab[existingIdx].videoUrl),
               timestamp: p.timestamp ?? vocab[existingIdx].timestamp,
               thumbnail: cleanThumb || vocab[existingIdx].thumbnail || ''
             };
@@ -2423,7 +2695,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             savedCard = createCard({
               ...p,
               thumbnail: cleanThumb,
-              videoUrl: p.videoUrl || sender?.tab?.url || '',
+              videoUrl: cleanVideoUrl,
               videoTitle: p.videoTitle || sender?.tab?.title || ''
             });
             vocab.unshift(savedCard);
@@ -2438,6 +2710,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           return;
         }
         case 'DELETE_VOCAB': {
+          if (!fromUi) {
+            sendResponse({ ok: false, error: 'Unauthorized sender' });
+            return;
+          }
           const vocab = await getVocab();
           const filtered = vocab.filter((c) => c.id !== message.id);
           await setVocab(filtered);
@@ -2450,6 +2726,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           return;
         }
         case 'REVIEW_VOCAB': {
+          if (!fromUi) {
+            sendResponse({ ok: false, error: 'Unauthorized sender' });
+            return;
+          }
           const vocab = await getVocab();
           const idx = vocab.findIndex((c) => c.id === message.id);
           if (idx === -1) {
@@ -2467,6 +2747,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           return;
         }
         case 'EXPORT_BACKUP': {
+          if (!fromUi) {
+            sendResponse({ ok: false, error: 'Unauthorized sender' });
+            return;
+          }
           const [settings, vocab] = await Promise.all([getSettings(), getVocab()]);
           const safeSettings = {};
           for (const [k, v] of Object.entries(settings)) {
@@ -2485,21 +2769,28 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           return;
         }
         case 'IMPORT_BACKUP': {
+          if (!fromUi) {
+            sendResponse({ ok: false, error: 'Unauthorized sender' });
+            return;
+          }
           const raw = message.payload;
-          if (!raw || typeof raw !== 'object') {
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
             sendResponse({ ok: false, error: '無效的備份檔格式' });
             return;
           }
           const currentSettings = await getSettings();
-          const nextSettings = { ...currentSettings };
-          if (raw.settings && typeof raw.settings === 'object') {
-            for (const [k, v] of Object.entries(raw.settings)) {
-              if (k in DEFAULT_SETTINGS && !SECRET_SETTING_KEYS.has(k)) {
-                nextSettings[k] = v;
-              }
+          let nextSettings = { ...currentSettings };
+          if (raw.settings && typeof raw.settings === 'object' && !Array.isArray(raw.settings)) {
+            const safePatch = sanitizeSettingPatch(raw.settings, { allowSecrets: false });
+            // Never let an untrusted backup JSON redirect the user's existing OpenAI API key to a different host
+            if (safePatch.openaiBaseUrl && safePatch.openaiBaseUrl !== currentSettings.openaiBaseUrl && currentSettings.openaiApiKey) {
+              delete safePatch.openaiBaseUrl;
             }
+            nextSettings = { ...currentSettings, ...safePatch };
             await chrome.storage.local.set({ [STORAGE_KEYS.SETTINGS]: nextSettings });
-            await broadcastToAllTabs({ type: 'SETTINGS_CHANGED', settings: nextSettings });
+            const safeNext = sanitizeSettingsForContent(nextSettings);
+            await broadcastToAllTabs({ type: 'SETTINGS_CHANGED', settings: safeNext });
+            chrome.runtime.sendMessage({ type: 'SETTINGS_CHANGED', settings: safeNext }).catch(() => {});
           }
 
           let importedCount = 0;
@@ -2522,16 +2813,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                   sentenceTranslation: item.sentenceTranslation || '',
                   sourceLang: item.sourceLang || 'en',
                   videoTitle: item.videoTitle || '',
-                  videoUrl: item.videoUrl || '',
+                  videoUrl: sanitizeVideoUrl(item.videoUrl || ''),
                   timestamp: item.timestamp || 0,
                   thumbnail: item.thumbnail || ''
                 });
-                card.reps = Number(item.reps) || 0;
-                card.intervalDays = Number(item.intervalDays) || 0;
-                card.ease = Number(item.ease) || 2.5;
-                card.lapses = Number(item.lapses) || 0;
-                card.dueAt = Number(item.dueAt) || Date.now();
-                if (Number(item.createdAt)) card.createdAt = Number(item.createdAt);
+                card.reps = Math.max(0, Math.min(1000, Number(item.reps) || 0));
+                card.intervalDays = Math.max(0, Math.min(36500, Number(item.intervalDays) || 0));
+                card.ease = Math.max(1.3, Math.min(3.5, Number(item.ease) || 2.5));
+                card.lapses = Math.max(0, Math.min(1000, Number(item.lapses) || 0));
+                card.dueAt = Number.isFinite(Number(item.dueAt)) ? Number(item.dueAt) : Date.now();
+                if (Number.isFinite(Number(item.createdAt)) && Number(item.createdAt) > 0) {
+                  card.createdAt = Number(item.createdAt);
+                }
                 byWord.set(norm, card);
                 importedCount++;
               }
@@ -2590,6 +2883,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           return;
         }
         case 'GET_ACTIVE_FRAME_STATUS': {
+          if (!fromUi) {
+            sendResponse({ ok: false, error: 'Unauthorized sender' });
+            return;
+          }
           let tabId = message.tabId ?? sender?.tab?.id ?? null;
           let tabUrl = sender?.tab?.url || '';
           if (tabId == null) {
@@ -2680,6 +2977,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           return;
         }
         case 'GET_ACTIVE_TRANSCRIPT': {
+          if (!fromUi) {
+            sendResponse({ ok: false, error: 'Unauthorized sender' });
+            return;
+          }
           const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
           let transcript = null;
           if (activeTab?.id != null) {
@@ -2703,6 +3004,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           return;
         }
         case 'CONTROL_ACTIVE_VIDEO': {
+          if (!fromUi) {
+            sendResponse({ ok: false, error: 'Unauthorized sender' });
+            return;
+          }
           const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
           let frameResp = null;
           if (activeTab?.id != null) {
@@ -2713,6 +3018,26 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             });
           }
           sendResponse({ ok: true, ...(frameResp && typeof frameResp === 'object' ? frameResp : {}) });
+          return;
+        }
+        case 'AUTHORIZE_WEB_FULLSCREEN': {
+          const tabId = sender?.tab?.id;
+          if (tabId == null) {
+            sendResponse({ ok: false });
+            return;
+          }
+          const token =
+            typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+              ? crypto.randomUUID()
+              : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+          await chrome.tabs
+            .sendMessage(tabId, {
+              type: 'WEB_FULLSCREEN_TOKEN',
+              token,
+              active: Boolean(message.active)
+            })
+            .catch(() => {});
+          sendResponse({ ok: true, token });
           return;
         }
         case 'TOGGLE_WEB_FULLSCREEN': {
@@ -2731,7 +3056,21 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           return;
         }
         case 'TEST_AI_CONNECTION': {
-          const testSettings = { ...(await getSettings()), ...(message.payload || {}) };
+          if (!fromUi) {
+            sendResponse({ ok: false, error: 'Unauthorized sender' });
+            return;
+          }
+          const stored = await getSettings();
+          const patch = sanitizeSettingPatch(message.payload, { allowSecrets: true });
+          const testSettings = { ...stored, ...patch };
+          // Guard against sending stored OpenAI key to a newly changed baseUrl unless key was explicitly provided
+          if (
+            patch.openaiBaseUrl &&
+            patch.openaiBaseUrl !== stored.openaiBaseUrl &&
+            !Object.prototype.hasOwnProperty.call(patch, 'openaiApiKey')
+          ) {
+            testSettings.openaiApiKey = '';
+          }
           if (testSettings.aiProvider === 'free') {
             const t0 = Date.now();
             await googleTranslateSingle('hello', 'zh-TW', 'en');
@@ -2764,12 +3103,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           return;
         }
         case 'SET_SIDEPANEL_TAB': {
+          if (!fromUi) {
+            sendResponse({ ok: false, error: 'Unauthorized sender' });
+            return;
+          }
           await chrome.storage.session.set({ cuetap_desired_tab: String(message.tab || '') });
           chrome.runtime.sendMessage({ type: 'SWITCH_SIDEPANEL_TAB', tab: String(message.tab || '') }).catch(() => {});
           sendResponse({ ok: true });
           return;
         }
         case 'CONSUME_SIDEPANEL_TAB': {
+          if (!fromUi) {
+            sendResponse({ ok: false, error: 'Unauthorized sender' });
+            return;
+          }
           const res = await chrome.storage.session.get('cuetap_desired_tab');
           const tab = res.cuetap_desired_tab || '';
           if (tab) await chrome.storage.session.remove('cuetap_desired_tab');

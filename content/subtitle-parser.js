@@ -15,8 +15,14 @@
     if (!str) return '';
     return String(str)
       .replace(/&(amp|lt|gt|quot|apos|nbsp|#39);/g, (m) => ENTITY_MAP[m] || m)
-      .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Number(dec)))
-      .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)));
+      .replace(/&#(\d+);/g, (m, dec) => {
+        const cp = Number(dec);
+        return Number.isInteger(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
+      })
+      .replace(/&#x([0-9a-fA-F]+);/g, (m, hex) => {
+        const cp = parseInt(hex, 16);
+        return Number.isInteger(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
+      });
   }
 
   function cleanCueText(raw) {
@@ -266,8 +272,15 @@
   }
 
   function normalizeCues(cues) {
+    if (!Array.isArray(cues) || !cues.length) return [];
     const sorted = cues
-      .filter((c) => c && Number.isFinite(c.start) && c.text)
+      .filter((c) => c && typeof c.text === 'string' && c.text.trim() && Number.isFinite(Number(c.start)))
+      .map((c) => {
+        const start = Math.max(0, Number(c.start) || 0);
+        const rawEnd = Number(c.end);
+        const end = Number.isFinite(rawEnd) && rawEnd > start ? rawEnd : start + 2.5;
+        return { start, end, text: c.text.trim() };
+      })
       .sort((a, b) => a.start - b.start || a.end - b.end);
 
     const deduped = [];
@@ -275,17 +288,17 @@
       const prev = deduped[deduped.length - 1];
       if (
         prev &&
-        Math.abs(prev.start - cue.start) < 0.08 &&
+        Math.abs(prev.start - cue.start) < 0.12 &&
         prev.text === cue.text
       ) {
-        prev.end = Math.max(prev.end, cue.end);
+        prev.end = Number(Math.max(prev.end, cue.end).toFixed(3));
         continue;
       }
       // Prevent excessive overlap where a cue lingers well into the next one
       if (prev && prev.end > cue.start + 0.05 && prev.start < cue.start) {
         // Only trim if they are sequential speech lines (not simultaneous dual-speaker lines)
         if (cue.start - prev.start >= 0.4) {
-          prev.end = Math.max(prev.start + 0.35, cue.start - 0.02);
+          prev.end = Number(Math.max(prev.start + 0.35, cue.start - 0.02).toFixed(3));
         }
       }
       deduped.push({
@@ -464,11 +477,13 @@
   }
 
   function formatSrtTime(sec) {
-    const clamped = Math.max(0, sec);
-    const h = Math.floor(clamped / 3600);
-    const m = Math.floor((clamped % 3600) / 60);
-    const s = Math.floor(clamped % 60);
-    const ms = Math.round((clamped - Math.floor(clamped)) * 1000);
+    const totalMs = Math.round(Math.max(0, Number(sec) || 0) * 1000);
+    const ms = totalMs % 1000;
+    const totalSec = Math.floor(totalMs / 1000);
+    const s = totalSec % 60;
+    const totalMin = Math.floor(totalSec / 60);
+    const m = totalMin % 60;
+    const h = Math.floor(totalMin / 60);
     return (
       String(h).padStart(2, '0') +
       ':' +
@@ -476,7 +491,7 @@
       ':' +
       String(s).padStart(2, '0') +
       ',' +
-      String(ms % 1000).padStart(3, '0')
+      String(ms).padStart(3, '0')
     );
   }
 
@@ -568,29 +583,6 @@
       });
     }
     return tokens;
-  }
-
-  function normalizeCues(cues) {
-    if (!Array.isArray(cues) || !cues.length) return [];
-    const sorted = cues
-      .filter((c) => c && typeof c.text === 'string' && c.text.trim())
-      .map((c) => ({
-        start: Math.max(0, Number(c.start) || 0),
-        end: Math.max(Number(c.start) || 0, Number(c.end) || (Number(c.start) || 0) + 2.5),
-        text: c.text.trim()
-      }))
-      .sort((a, b) => a.start - b.start || a.end - b.end);
-
-    const out = [];
-    for (const c of sorted) {
-      const prev = out[out.length - 1];
-      if (prev && Math.abs(prev.start - c.start) < 0.15 && prev.text === c.text) {
-        prev.end = Math.max(prev.end, c.end);
-        continue;
-      }
-      out.push(c);
-    }
-    return out;
   }
 
   function resolveShortcutCueTarget(cues, timeSec, action, options = {}) {

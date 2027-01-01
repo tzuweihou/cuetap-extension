@@ -260,19 +260,50 @@ async function init() {
   }
   syncUI();
 
+  let pendingSliderPatch = {};
+  let sliderSaveTimer = null;
+
+  function flushPendingSliderPatch() {
+    if (sliderSaveTimer) {
+      clearTimeout(sliderSaveTimer);
+      sliderSaveTimer = null;
+    }
+    const keys = Object.keys(pendingSliderPatch);
+    if (!keys.length) return;
+    const batch = pendingSliderPatch;
+    pendingSliderPatch = {};
+    chrome.runtime.sendMessage({ type: 'UPDATE_SETTINGS', payload: batch }).catch(() => {});
+  }
+
+  function savePatchDebounced(patch) {
+    currentSettings = { ...currentSettings, ...patch };
+    Object.assign(pendingSliderPatch, patch);
+    const resolvedTheme =
+      currentSettings.theme === 'comic' || currentSettings.theme === 'high-contrast'
+        ? 'amber'
+        : currentSettings.theme || 'classic';
+    updateLivePreview(resolvedTheme);
+    if (sliderSaveTimer) clearTimeout(sliderSaveTimer);
+    sliderSaveTimer = setTimeout(flushPendingSliderPatch, 120);
+  }
+
+  window.addEventListener('pagehide', flushPendingSliderPatch);
+
   elEnabled.addEventListener('change', () => savePatch({ enabled: elEnabled.checked }));
   elSourceLang.addEventListener('change', () => savePatch({ sourceLang: elSourceLang.value }));
   elTargetLang.addEventListener('change', () => savePatch({ targetLang: elTargetLang.value }));
   elFontSize.addEventListener('input', () => {
     const val = Number(elFontSize.value);
     elFontSizeVal.textContent = `${val}px`;
-    savePatch({ fontSize: val });
+    savePatchDebounced({ fontSize: val });
   });
+  elFontSize.addEventListener('change', flushPendingSliderPatch);
   elLineGap?.addEventListener('input', () => {
     const val = Number(elLineGap.value);
     elLineGapVal.textContent = `${val}px`;
-    savePatch({ subtitleLineGap: val });
+    savePatchDebounced({ subtitleLineGap: val });
   });
+  elLineGap?.addEventListener('change', flushPendingSliderPatch);
   elShowTrans.addEventListener('change', () =>
     savePatch({
       showTranslation: elShowTrans.checked,
@@ -298,24 +329,29 @@ async function init() {
 
   if (elCustomOrigColor) {
     elCustomOrigColor.addEventListener('input', () =>
-      savePatch({ customOrigColor: elCustomOrigColor.value })
+      savePatchDebounced({ customOrigColor: elCustomOrigColor.value })
     );
+    elCustomOrigColor.addEventListener('change', flushPendingSliderPatch);
     elCustomTransColor.addEventListener('input', () =>
-      savePatch({ customTransColor: elCustomTransColor.value })
+      savePatchDebounced({ customTransColor: elCustomTransColor.value })
     );
+    elCustomTransColor.addEventListener('change', flushPendingSliderPatch);
     elCustomBgColor.addEventListener('input', () =>
-      savePatch({ customBgColor: elCustomBgColor.value })
+      savePatchDebounced({ customBgColor: elCustomBgColor.value })
     );
+    elCustomBgColor.addEventListener('change', flushPendingSliderPatch);
     elCustomBgOpacity.addEventListener('input', () => {
       const val = Number(elCustomBgOpacity.value);
       elCustomBgOpacityVal.textContent = `${val}%`;
-      savePatch({ customBgOpacity: val });
+      savePatchDebounced({ customBgOpacity: val });
     });
+    elCustomBgOpacity.addEventListener('change', flushPendingSliderPatch);
     elCustomBlur.addEventListener('input', () => {
       const val = Number(elCustomBlur.value);
       elCustomBlurVal.textContent = `${val}px`;
-      savePatch({ customBlur: val });
+      savePatchDebounced({ customBlur: val });
     });
+    elCustomBlur.addEventListener('change', flushPendingSliderPatch);
   }
 
   elOpenSidepanel.addEventListener('click', () => openSidePanel());

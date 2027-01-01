@@ -139,6 +139,7 @@
     sourceLang: 'auto',
     targetLang: 'zh-TW',
     showTranslation: true,
+    subtitleDisplayMode: 'bilingual',
     hideNativeSubtitles: true,
     theme: 'classic',
     customOrigColor: '#ffffff',
@@ -3011,7 +3012,7 @@
 
     const autoSyncBtn = createEl('button', 'lg-btn icon-pill');
     autoSyncBtn.type = 'button';
-    autoSyncBtn.title = '聽取目前影片聲音 10 秒並自動對齊字幕時間軸';
+    autoSyncBtn.title = '聽取目前影片聲音 12 秒並自動對齊字幕時間軸';
     autoSyncBtn.append(createSvgIcon('waveform', 12), document.createTextNode('聽聲自動對軸'));
     autoSyncBtn.addEventListener('click', () => triggerAutoSyncFromOverlay());
 
@@ -3027,7 +3028,12 @@
     uploadInput.accept = '.vtt,.srt,.ass,.ssa,.txt';
     uploadInput.addEventListener('change', async () => {
       const file = uploadInput.files?.[0];
+      uploadInput.value = '';
       if (!file) return;
+      if (file.size > 5 * 1024 * 1024) {
+        showHudToast('字幕檔過大（上限 5 MB），請確認是否選錯檔案');
+        return;
+      }
       const text = await file.text();
       const cues = Parser.parseSubtitles(text, file.name);
       if (cues.length) {
@@ -3038,8 +3044,9 @@
           cues
         });
         showHudToast(`已匯入 ${cues.length} 句字幕`);
+      } else {
+        showHudToast('未能解析字幕內容，請確認為有效 SRT / VTT / ASS 檔');
       }
-      uploadInput.value = '';
     });
 
     const uploadBtn = createEl('button', 'lg-btn icon-pill');
@@ -3922,10 +3929,33 @@
     return null;
   }
 
-  // Exact multi-level cross-origin iframe ancestor chain propagation via e.source matching
+  const authorizedWebFsTokens = new Map(); // token -> { active, expiresAt }
+
+  function registerAuthorizedWebFsToken(token, active) {
+    if (!token || typeof token !== 'string') return;
+    const now = Date.now();
+    for (const [k, v] of authorizedWebFsTokens.entries()) {
+      if (v.expiresAt < now) authorizedWebFsTokens.delete(k);
+    }
+    authorizedWebFsTokens.set(token, { active: Boolean(active), expiresAt: now + 5000 });
+  }
+
+  function consumeAuthorizedWebFsToken(token, active) {
+    if (!token || typeof token !== 'string') return false;
+    const entry = authorizedWebFsTokens.get(token);
+    if (!entry) return false;
+    if (entry.expiresAt < Date.now() || entry.active !== Boolean(active)) {
+      authorizedWebFsTokens.delete(token);
+      return false;
+    }
+    return true;
+  }
+
+  // Exact multi-level cross-origin iframe ancestor chain propagation via SW-authorized token + e.source matching
   window.addEventListener('message', (e) => {
     const data = e.data;
     if (!data || data.__cuetap_webfs__ !== true || typeof data.active !== 'boolean') return;
+    if (!consumeAuthorizedWebFsToken(data.token, data.active)) return;
 
     const childIframe = findIframeByWindow(e.source);
     if (!childIframe) return;
@@ -3941,14 +3971,14 @@
     // Continue bubbling up if this frame itself is nested inside another parent frame
     if (window !== window.top && window.parent) {
       try {
-        window.parent.postMessage({ __cuetap_webfs__: true, active: next }, '*');
+        window.parent.postMessage({ __cuetap_webfs__: true, active: next, token: data.token }, '*');
       } catch {
         // Ignore
       }
     }
   });
 
-  function toggleWebFullscreen(forceState) {
+  async function toggleWebFullscreen(forceState) {
     const next = typeof forceState === 'boolean' ? forceState : !isWebFullscreen;
     isWebFullscreen = next;
     updateWebFsButtonUI();
@@ -3963,7 +3993,10 @@
 
     if (window !== window.top && window.parent) {
       try {
-        window.parent.postMessage({ __cuetap_webfs__: true, active: next }, '*');
+        const auth = await sendRuntimeMessage({ type: 'AUTHORIZE_WEB_FULLSCREEN', active: next });
+        if (auth?.ok && auth.token) {
+          window.parent.postMessage({ __cuetap_webfs__: true, active: next, token: auth.token }, '*');
+        }
       } catch {
         // Ignore
       }
@@ -4871,8 +4904,11 @@
     }
   }
 
+  let popoverReqSeq = 0;
+
   function closePopover() {
     if (!ui?.popover) return;
+    popoverReqSeq += 1;
     activeGrammarStepper = null;
     if (grammarHoverTimer) {
       clearTimeout(grammarHoverTimer);
@@ -4891,6 +4927,7 @@
 
   async function openWordPopover(word, sentence) {
     if (!ui?.popover) return;
+    const reqSeq = ++popoverReqSeq;
     activeGrammarStepper = null;
     if (grammarHoverTimer) {
       clearTimeout(grammarHoverTimer);
@@ -4927,6 +4964,8 @@
       }
     });
 
+    if (reqSeq !== popoverReqSeq || ui.popover.classList.contains('hidden')) return;
+
     if (!resp?.ok || !resp.result) {
       clearEl(ui.popover);
       ui.popover.append(header, createEl('div', 'lg-pop-note', `查詢失敗：${resp?.error || '網路錯誤'}`));
@@ -4951,7 +4990,7 @@
     speakBtn.setAttribute('aria-label', '朗讀發音');
     speakBtn.appendChild(createSvgIcon('volume', 13));
     speakBtn.addEventListener('click', () => {
-      if (r.audioUrl) {
+      if (r.audioUrl && /^https:\/\//i.test(String(r.audioUrl))) {
         new Audio(r.audioUrl).play().catch(() => speakText(r.word, r.detectedLang));
       } else {
         speakText(r.word, r.detectedLang);
@@ -5234,9 +5273,12 @@
           payload: {
             word: phraseText,
             meaning: sp.meaning || sp.detail || '',
+            contextMeaning: sp.detail || sp.meaning || '',
             phonetic: '',
             sentence,
-            translation: g.translation || translationMap.get(sentence) || '',
+            sentenceTranslation: g.translation || translationMap.get(sentence) || '',
+            sourceLang: langHint && langHint !== 'auto' ? langHint : Parser.detectTextLanguage(sentence),
+            timestamp: activeVideo ? Math.floor(activeVideo.currentTime) : 0,
             thumbnail: thumb,
             videoTitle: document.title || '',
             videoUrl: window.location.href
@@ -5244,6 +5286,7 @@
         });
         if (saveResp?.ok) {
           savedWordsSet.add(normalizedPhrase);
+          if (!savedWordsMap.has(normalizedPhrase)) savedWordsMap.set(normalizedPhrase, 'new');
           setSaveState(true);
           showHudToast(`已收藏「${phraseText}」✓`);
         }
@@ -5466,6 +5509,7 @@
 
   async function openGrammarPopover(sentence, opts = {}) {
     if (!ui?.popover) return;
+    const reqSeq = ++popoverReqSeq;
     if (ui.moreMenu) {
       ui.moreMenu.classList.add('hidden');
       ui.moreBtn?.classList.remove('active');
@@ -5505,6 +5549,8 @@
       type: 'ANALYZE_GRAMMAR',
       payload: { sentence, sourceLang: langHint }
     });
+
+    if (reqSeq !== popoverReqSeq || ui.popover.classList.contains('hidden')) return;
 
     if (!resp?.ok || !resp.result || resp.result.error) {
       clearEl(ui.popover);
@@ -5913,12 +5959,24 @@
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (!message || !message.type) return;
 
+    if (message.type === 'SHOW_SELECTION_TOAST' && message.payload) {
+      showSelectionToast(message.payload.word, message.payload.lookup);
+      return;
+    }
+
+    if (message.type === 'WEB_FULLSCREEN_TOKEN' && message.token) {
+      registerAuthorizedWebFsToken(message.token, message.active);
+      return;
+    }
+
     if (message.type === 'SETTINGS_CHANGED' && message.settings) {
       const targetChanged = message.settings.targetLang !== settings.targetLang;
       const sourceChanged = message.settings.sourceLang !== settings.sourceLang;
       const aiChanged =
         message.settings.aiProvider !== settings.aiProvider ||
-        message.settings.aiModel !== settings.aiModel ||
+        message.settings.geminiModel !== settings.geminiModel ||
+        message.settings.groqModel !== settings.groqModel ||
+        message.settings.openaiModel !== settings.openaiModel ||
         sourceChanged;
       const wasDisabled = siteDisabled;
       settings = { ...DEFAULT_SETTINGS, ...message.settings };
@@ -5947,7 +6005,7 @@
       if (aiChanged) {
         grammarCache.clear();
       }
-      if (targetChanged) {
+      if (targetChanged || sourceChanged) {
         translationMap.clear();
         transFailState.clear();
         translationQueue.clear();
@@ -5970,11 +6028,6 @@
     if (message.type === 'VOCAB_UPDATED' && Array.isArray(message.words)) {
       applyWordLevels(message.words, message.wordLevels);
       renderCurrentSubtitle(true);
-      return;
-    }
-
-    if (message.type === 'SHOW_SELECTION_TOAST' && message.payload) {
-      showSelectionToast(message.payload.word, message.payload.lookup);
       return;
     }
 
@@ -6136,11 +6189,13 @@
     }
     siteDisabled = isCurrentSiteDisabled(settings.disabledSites);
 
-    if (vocabResp?.ok && Array.isArray(vocabResp.vocab)) {
-      applyWordLevels(
-        vocabResp.vocab.map((c) => c.normalizedWord),
-        vocabResp.wordLevels
-      );
+    if (vocabResp?.ok) {
+      const words = Array.isArray(vocabResp.words)
+        ? vocabResp.words
+        : Array.isArray(vocabResp.vocab)
+          ? vocabResp.vocab.map((c) => c.normalizedWord)
+          : [];
+      applyWordLevels(words, vocabResp.wordLevels);
     }
 
     let videoScanTimer = null;

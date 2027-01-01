@@ -1,6 +1,6 @@
 # Chrome Web Store & Edge Add-ons 上架資料 — CueTap
 
-> Last Updated: 2026-12-31
+> Last Updated: 2027-01-01
 
 本文件整理了 **Chrome Web Store** 與 **Microsoft Edge Add-ons** 開發者後台所需填寫的完整欄位，可直接複製貼上送審。
 
@@ -152,7 +152,8 @@ CueTap is local-first with no ads, no analytics, and no developer servers. Prefe
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
-| 1.9.6 | 2026-12-31 | 上架前最終 UI/UX 精修：1. **側欄贊助區收斂**：完全移除未開通的 Buy Me a Coffee 連結避免誤點空頁，將 Portaly 贊助按鈕改為暖金咖啡配色並強化 `.hidden` 權重；2. **彈窗免捲動雙分頁重構＋溫和單站開關**：將彈窗拆分為「播放與模式／外觀與偏好」雙分頁大幅縮減高度，並把原本大紅色「此網站停用」按鈕改為與頂部一致的柔和「此網站啟用」撥動開關；3. **工具列字幕顯示四段循環（`雙`→`原`→`譯`→`隱`）**：點擊按鈕或按 `E` 鍵即可在雙語、僅原文、僅譯文與暫時隱藏字幕間一鍵切換，暫時隱藏時仍保留頂部工具列可隨時叫回 | Ready for Store |
+| 1.9.7 | 2027-01-01 | 上架前最終資安稽核與穩定性精修：1. **API 金鑰與個資零外洩隔離**：`GET_SETTINGS` 與 `SETTINGS_CHANGED` 廣播改為僅傳送去敏設定至網頁分頁（金鑰嚴格鎖在背景與設定側欄），網頁啟動載入生字標記僅讀取詞彙清單與熟練度、不傳遞影片網址與截圖；2. **全面訊息權限分離與防 SSRF 強化**：驗證 `sender.id` 並將匯出／匯入備份、刪除／複習單字、測試 AI 連線與設定修改嚴格分權；`FETCH_SUBTITLE_URL` 封鎖私網／本機位址、跨來源強制不帶 Cookie（`credentials: 'omit'`）、限制 4 MB 上限並驗證字幕格式；自訂 OpenAI Base URL 強制 HTTPS（僅本機 localhost 例外）；3. **防惡意 iframe 全視窗劫持**：跨網域 iframe 全視窗改採背景簽發單次授權 Token 驗證，杜絕廣告 iframe 偽造 `postMessage` 撐滿畫面；4. **關鍵功能 Bug 與效能修復**：合併 `subtitle-parser.js` 重複宣告的 `normalizeCues` 恢復重疊字幕自動截斷、修復 `decodeEntities` 畸形數字實體崩潰與 `formatSrtTime` 進位誤差、修復文法精講「存卡」漏存例句譯文與時間點、加入查詞／文法彈窗非同步競態序號鎖、全域鎖定單一 Offscreen 自動對軸避免雙分頁衝突、所有 AI／詞典請求補齊超時防卡死、Popup 滑桿去抖動與 Anki CSV 防試算表公式注入 | Ready for Store |
+| 1.9.6 | 2026-12-31 | 上架前最終 UI/UX 精修：1. **側欄贊助區收斂**：完全移除未開通的 Buy Me a Coffee 連結避免誤點空頁，將 Portaly 贊助按鈕改為暖金咖啡配色並強化 `.hidden` 權重；2. **彈窗免捲動雙分頁重構＋溫和單站開關**：將彈窗拆分為「播放與模式／外觀與偏好」雙分頁大幅縮減高度，並把原本大紅色「此網站停用」按鈕改為與頂部一致的柔和「此網站啟用」撥動開關；3. **工具列字幕顯示四段循環（`雙`→`原`→`譯`→`隱`）**：點擊按鈕或按 `E` 鍵即可在雙語、僅原文、僅譯文與暫時隱藏字幕間一鍵切換，暫時隱藏時仍保留頂部工具列可隨時叫回 | Draft |
 | 1.9.5 | 2026-12-31 | 啟用正式上線的 Portaly 贊助連結（`https://portaly.cc/cuetap/support`），同步最佳化單按鈕滿版排版與 README 贊助徽章，保留未開通平台隱藏保護（全 42 組測試通過） | Draft |
 | 1.9.4 | 2026-12-31 | 商店正式上架前收尾：1. **自動隱藏尚未開通的贊助佔位連結**：清空 `SUPPORT_LINKS` 預設佔位網址並於側欄與 README 同步隱藏未開通按鈕，避免審查點擊出現 404；2. **補齊全套商店圖像資產（`store-assets/`）**：產出 4 張 `1280×800` 24-bit RGB 功能截圖與 `440×280`、`1400×560` 宣傳橫幅；3. **同步更新 `CHROMEWEBSTORE.md` 與 `README.md` 上架文案** | Draft |
 | 1.9.3 | 2026-12-31 | 自動對軸細節稽核補強：1. **修復日／中／韓文字幕跳過高精度詞級引擎**：`alignWordStreamToCueOnsets` 新增 CJK／假名／韓文字元實詞判定，讓日劇、動畫、韓劇同樣享有 ±0.1 秒級的多句句首 RANSAC 精準對齊；2. **相容巢狀 Whisper `segments[].words` 回傳格式**：支援將詞級時間戳置於各段內的 OpenAI 相容端點；3. **空音訊防呆**：若分頁收音取得 0 樣本立刻提示錯誤，避免靜默退回無效流程 | Draft |
