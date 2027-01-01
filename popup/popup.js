@@ -2,6 +2,7 @@ import {
   DEFAULT_DISABLED_SITES,
   DEFAULT_SETTINGS,
   SOURCE_LANGUAGES,
+  SUBTITLE_DISPLAY_MODES,
   TARGET_LANGUAGES,
   THEMES,
   WATCH_MODES,
@@ -18,6 +19,7 @@ const elEnabled = document.getElementById('toggle-enabled');
 const elSourceLang = document.getElementById('source-lang');
 const elTargetLang = document.getElementById('target-lang');
 const elPreviewBox = document.getElementById('preview-box');
+const elPreviewOrig = document.getElementById('preview-orig');
 const elPreviewTrans = document.getElementById('preview-trans');
 const elThemeGroup = document.getElementById('theme-group');
 const elCustomPanel = document.getElementById('custom-theme-panel');
@@ -29,11 +31,11 @@ const elCustomBgOpacityVal = document.getElementById('custom-bg-opacity-val');
 const elCustomBlur = document.getElementById('custom-blur');
 const elCustomBlurVal = document.getElementById('custom-blur-val');
 const elModeGroup = document.getElementById('mode-group');
+const elDisplayModeGroup = document.getElementById('display-mode-group');
 const elFontSize = document.getElementById('font-size');
 const elFontSizeVal = document.getElementById('font-size-val');
 const elLineGap = document.getElementById('line-gap');
 const elLineGapVal = document.getElementById('line-gap-val');
-const elShowTrans = document.getElementById('show-translation');
 const elSwapOrder = document.getElementById('swap-order');
 const elHideNative = document.getElementById('hide-native');
 const elAutoPauseHover = document.getElementById('auto-pause-hover');
@@ -54,6 +56,12 @@ const elVocabStats = document.getElementById('vocab-stats');
 const elVocabStatsBtn = document.getElementById('vocab-stats-btn');
 const elOpenSidepanel = document.getElementById('open-sidepanel');
 
+function resolveDisplayMode(s) {
+  const valid = new Set(SUBTITLE_DISPLAY_MODES.map((m) => m.id));
+  if (valid.has(s?.subtitleDisplayMode)) return s.subtitleDisplayMode;
+  return s?.showTranslation === false ? 'orig-only' : 'bilingual';
+}
+
 function hexToRgb(hex) {
   const clean = String(hex || '#0f172a').replace('#', '').trim();
   const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
@@ -72,6 +80,7 @@ function populateSelect(selectEl, items) {
 }
 
 function renderPills(container, items, activeId, onPick) {
+  if (!container) return;
   while (container.firstChild) container.removeChild(container.firstChild);
   for (const item of items) {
     const btn = document.createElement('button');
@@ -92,14 +101,16 @@ async function savePatch(patch) {
 
 function updateLivePreview(resolvedTheme) {
   if (!elPreviewBox) return;
+  const displayMode = resolveDisplayMode(currentSettings);
   elPreviewBox.dataset.theme = resolvedTheme;
-  elPreviewBox.dataset.mode = currentSettings.watchMode || 'normal';
+  elPreviewBox.dataset.display = displayMode;
   elPreviewBox.classList.toggle('swap-order', Boolean(currentSettings.swapSubtitleOrder));
   const scaledSize = Math.max(10.5, Math.min(16, (currentSettings.fontSize || 22) * 0.59));
   const scaledGap = Math.max(0, Math.min(12, Number(currentSettings.subtitleLineGap ?? 4) * 0.65));
   elPreviewBox.style.setProperty('--pv-size', `${scaledSize.toFixed(1)}px`);
   elPreviewBox.style.setProperty('--pv-gap', `${scaledGap.toFixed(1)}px`);
-  elPreviewTrans.classList.toggle('hidden', !currentSettings.showTranslation);
+  elPreviewOrig?.classList.toggle('hidden', displayMode === 'trans-only');
+  elPreviewTrans?.classList.toggle('hidden', displayMode === 'orig-only');
 
   const rgb = hexToRgb(currentSettings.customBgColor || '#0f172a');
   const alpha = Math.max(0, Math.min(90, Number(currentSettings.customBgOpacity ?? 52))) / 100;
@@ -122,7 +133,6 @@ function syncUI() {
     elLineGap.value = String(gapVal);
     elLineGapVal.textContent = `${gapVal}px`;
   }
-  elShowTrans.checked = Boolean(currentSettings.showTranslation);
   if (elSwapOrder) elSwapOrder.checked = Boolean(currentSettings.swapSubtitleOrder);
   elHideNative.checked = Boolean(currentSettings.hideNativeSubtitles);
   if (elAutoPauseHover) elAutoPauseHover.checked = Boolean(currentSettings.autoPauseOnSubtitleHover);
@@ -134,10 +144,24 @@ function syncUI() {
     currentSettings.theme === 'comic' || currentSettings.theme === 'high-contrast'
       ? 'amber'
       : currentSettings.theme || 'classic';
+  const activeWatchMode =
+    currentSettings.watchMode === 'auto-pause' || currentSettings.watchMode === 'repeat'
+      ? currentSettings.watchMode
+      : 'normal';
+  const activeDisplayMode = resolveDisplayMode(currentSettings);
 
   renderPills(elThemeGroup, THEMES, resolvedTheme, (theme) => savePatch({ theme }));
-  renderPills(elModeGroup, WATCH_MODES, currentSettings.watchMode, (watchMode) =>
+  renderPills(elModeGroup, WATCH_MODES, activeWatchMode, (watchMode) =>
     savePatch({ watchMode })
+  );
+  renderPills(elDisplayModeGroup, SUBTITLE_DISPLAY_MODES, activeDisplayMode, (subtitleDisplayMode) =>
+    savePatch({
+      subtitleDisplayMode,
+      showTranslation:
+        subtitleDisplayMode === 'bilingual' ||
+        subtitleDisplayMode === 'blur-trans' ||
+        subtitleDisplayMode === 'trans-only'
+    })
   );
 
   if (elCustomPanel) {
@@ -304,12 +328,6 @@ async function init() {
     savePatchDebounced({ subtitleLineGap: val });
   });
   elLineGap?.addEventListener('change', flushPendingSliderPatch);
-  elShowTrans.addEventListener('change', () =>
-    savePatch({
-      showTranslation: elShowTrans.checked,
-      subtitleDisplayMode: elShowTrans.checked ? 'bilingual' : 'orig-only'
-    })
-  );
   elSwapOrder?.addEventListener('change', () =>
     savePatch({ swapSubtitleOrder: elSwapOrder.checked })
   );

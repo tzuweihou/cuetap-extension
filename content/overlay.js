@@ -1900,6 +1900,12 @@
         color: #e8f0fe;
         font-weight: 600;
       }
+      .lg-btn.mode-blur {
+        background: rgba(139, 92, 246, 0.28);
+        border-color: rgba(196, 181, 253, 0.56);
+        color: #ede9fe;
+        font-weight: 600;
+      }
       .lg-btn.mode-orig {
         background: rgba(148, 163, 184, 0.22);
         border-color: rgba(203, 213, 225, 0.44);
@@ -2102,28 +2108,16 @@
         text-shadow: 0 1px 5px rgba(0, 0, 0, 0.65);
       }
 
-      /* Three-stage mask practice modes (hover subtitle to reveal) */
+      /* Frosted translation spoiler-mask mode (hover subtitle to reveal) */
       .lg-orig,
       .lg-trans {
         transition: filter 0.18s ease, opacity 0.18s ease;
       }
-      .lg-root[data-mode="blur-trans"] .lg-sub-box .lg-trans {
-        filter: blur(8px);
-        opacity: 0.24;
-      }
-      .lg-root[data-mode="blur-orig"] .lg-sub-box .lg-orig {
-        filter: blur(8px);
-        opacity: 0.24;
-      }
-      .lg-root[data-mode="listening"] .lg-sub-box .lg-orig,
-      .lg-root[data-mode="listening"] .lg-sub-box .lg-trans {
+      .lg-root[data-display="blur-trans"] .lg-sub-box .lg-trans {
         filter: blur(8px);
         opacity: 0.26;
       }
-      .lg-root[data-mode="blur-trans"] .lg-sub-box:hover .lg-trans,
-      .lg-root[data-mode="blur-orig"] .lg-sub-box:hover .lg-orig,
-      .lg-root[data-mode="listening"] .lg-sub-box:hover .lg-orig,
-      .lg-root[data-mode="listening"] .lg-sub-box:hover .lg-trans {
+      .lg-root[data-display="blur-trans"] .lg-sub-box:hover .lg-trans {
         filter: none;
         opacity: 1;
       }
@@ -3094,18 +3088,16 @@
 
     const modeBtn = createEl('button', 'lg-btn icon-pill', '一般');
     modeBtn.type = 'button';
-    modeBtn.title = '切換觀看模式：一般 / 每句暫停 / 單句循環 / 遮譯文 / 遮原文 / 雙語全遮';
+    modeBtn.title = '切換播放節奏：一般 / 每句暫停 / 單句循環';
     modeBtn.addEventListener('click', () => {
-      const order = ['normal', 'auto-pause', 'repeat', 'blur-trans', 'blur-orig', 'listening'];
+      const order = ['normal', 'auto-pause', 'repeat'];
       const labels = {
-        normal: '一般模式',
-        'auto-pause': '每句暫停模式',
-        repeat: '單句循環模式',
-        'blur-trans': '遮譯文練習（懸停顯示）',
-        'blur-orig': '遮原文練習（懸停顯示）',
-        listening: '雙語全遮盲聽（懸停顯示）'
+        normal: '一般播放',
+        'auto-pause': '每句自動暫停（跟讀模式）',
+        repeat: '單句循環模式'
       };
-      const next = order[(order.indexOf(settings.watchMode) + 1) % order.length];
+      const curIdx = order.indexOf(settings.watchMode);
+      const next = order[(curIdx >= 0 ? curIdx + 1 : 1) % order.length];
       settings.watchMode = next;
       sendRuntimeMessage({ type: 'UPDATE_SETTINGS', payload: { watchMode: next } });
       applyOverlaySettings();
@@ -3130,7 +3122,7 @@
 
     const transToggleBtn = createEl('button', 'lg-btn icon-pill active', '雙');
     transToggleBtn.type = 'button';
-    transToggleBtn.title = '循環切換字幕顯示：雙語 → 僅原文 → 僅譯文 → 隱藏字幕 (快捷鍵 E)';
+    transToggleBtn.title = '循環切換字幕顯示：雙語 → 遮譯文（懸停偷看）→ 僅原文 → 僅譯文 → 隱藏字幕 (快捷鍵 E)';
     transToggleBtn.addEventListener('click', () => {
       cycleSubtitleDisplayMode();
     });
@@ -4575,18 +4567,21 @@
     return { r: (num >> 16) & 255, g: (num >> 8) & 255, b: num & 255 };
   }
 
-  const SUBTITLE_DISPLAY_ORDER = ['bilingual', 'orig-only', 'trans-only', 'hidden'];
+  const SUBTITLE_DISPLAY_ORDER = ['bilingual', 'blur-trans', 'orig-only', 'trans-only', 'hidden'];
 
   function resolveSubtitleDisplayMode() {
     const mode = settings.subtitleDisplayMode;
     if (SUBTITLE_DISPLAY_ORDER.includes(mode)) return mode;
+    if (settings.watchMode === 'blur-trans' || settings.watchMode === 'blur-orig' || settings.watchMode === 'listening') {
+      return 'blur-trans';
+    }
     return settings.showTranslation === false ? 'orig-only' : 'bilingual';
   }
 
   function cycleSubtitleDisplayMode() {
     const cur = resolveSubtitleDisplayMode();
     const next = SUBTITLE_DISPLAY_ORDER[(SUBTITLE_DISPLAY_ORDER.indexOf(cur) + 1) % SUBTITLE_DISPLAY_ORDER.length];
-    const nextShowTrans = next === 'bilingual' || next === 'trans-only';
+    const nextShowTrans = next === 'bilingual' || next === 'blur-trans' || next === 'trans-only';
     settings.subtitleDisplayMode = next;
     settings.showTranslation = nextShowTrans;
     sendRuntimeMessage({
@@ -4596,6 +4591,7 @@
     applyOverlaySettings();
     const toastLabels = {
       bilingual: '雙語字幕（原文＋譯文）',
+      'blur-trans': '遮譯文練習（滑鼠移上顯示譯文）',
       'orig-only': '僅顯示原文',
       'trans-only': '僅顯示譯文',
       hidden: '已暫時隱藏字幕（移至頂部可隨時開啟）'
@@ -4620,7 +4616,9 @@
     const rawTheme = settings.theme || 'classic';
     const resolvedTheme = rawTheme === 'comic' || rawTheme === 'high-contrast' ? 'amber' : rawTheme;
     ui.container.dataset.theme = resolvedTheme;
-    ui.container.dataset.mode = settings.watchMode || 'normal';
+    const activeWatchMode =
+      settings.watchMode === 'auto-pause' || settings.watchMode === 'repeat' ? settings.watchMode : 'normal';
+    ui.container.dataset.mode = activeWatchMode;
     ui.container.classList.toggle('swap-order', Boolean(settings.swapSubtitleOrder));
     ui.container.style.setProperty('--lg-font-size', `${settings.fontSize || 22}px`);
     ui.container.style.setProperty('--lg-trans-scale', String(settings.translationScale || 0.82));
@@ -4650,7 +4648,8 @@
     ui.transLine.classList.toggle('hidden', displayMode === 'orig-only' || displayMode === 'hidden');
 
     const displayMeta = {
-      bilingual: { short: '雙', title: '目前：雙語字幕（點擊切換至僅原文 · 快捷鍵 E）' },
+      bilingual: { short: '雙', title: '目前：雙語字幕（點擊切換至遮譯文 · 快捷鍵 E）' },
+      'blur-trans': { short: '霧', title: '目前：遮譯文練習・滑鼠移入顯示（點擊切換至僅原文 · 快捷鍵 E）' },
       'orig-only': { short: '原', title: '目前：僅顯示原文（點擊切換至僅譯文 · 快捷鍵 E）' },
       'trans-only': { short: '譯', title: '目前：僅顯示譯文（點擊暫時隱藏字幕 · 快捷鍵 E）' },
       hidden: { short: '隱', title: '目前：已暫時隱藏字幕（點擊恢復雙語 · 快捷鍵 E）' }
@@ -4659,6 +4658,7 @@
     ui.transToggleBtn.textContent = meta.short;
     ui.transToggleBtn.title = meta.title;
     ui.transToggleBtn.classList.toggle('active', displayMode === 'bilingual');
+    ui.transToggleBtn.classList.toggle('mode-blur', displayMode === 'blur-trans');
     ui.transToggleBtn.classList.toggle('mode-orig', displayMode === 'orig-only');
     ui.transToggleBtn.classList.toggle('mode-trans', displayMode === 'trans-only');
     ui.transToggleBtn.classList.toggle('mode-hidden', displayMode === 'hidden');
@@ -4666,13 +4666,10 @@
     const modeLabels = {
       normal: '一般',
       'auto-pause': '每句暫停',
-      repeat: '單句循環',
-      'blur-trans': '遮譯文',
-      'blur-orig': '遮原文',
-      listening: '雙語全遮'
+      repeat: '單句循環'
     };
-    ui.modeBtn.textContent = modeLabels[settings.watchMode] || '一般';
-    ui.modeBtn.classList.toggle('active', settings.watchMode !== 'normal');
+    ui.modeBtn.textContent = modeLabels[activeWatchMode] || '一般';
+    ui.modeBtn.classList.toggle('active', activeWatchMode !== 'normal');
     syncNativeSubtitleVisibility();
   }
 

@@ -129,12 +129,17 @@ export const THEMES = [
 ];
 
 export const WATCH_MODES = [
-  { id: 'normal', label: '一般', desc: '正常播放並顯示雙語字幕' },
+  { id: 'normal', label: '一般', desc: '正常連續播放影片' },
   { id: 'auto-pause', label: '每句暫停', desc: '每句台詞結束自動暫停，方便跟讀' },
-  { id: 'repeat', label: '單句循環', desc: '反覆播放目前這一句台詞' },
-  { id: 'blur-trans', label: '只遮譯文', desc: '遮蔽中文譯文練閱讀，滑鼠移入顯示' },
-  { id: 'blur-orig', label: '只遮原文', desc: '遮蔽外語原文練口說，滑鼠移入對答案' },
-  { id: 'listening', label: '雙語全遮', desc: '預設雙語全遮純盲聽，滑鼠移入顯示' }
+  { id: 'repeat', label: '單句循環', desc: '反覆播放目前這一句台詞' }
+];
+
+export const SUBTITLE_DISPLAY_MODES = [
+  { id: 'bilingual', short: '雙', label: '雙語', desc: '同時顯示外語原文與中文譯文' },
+  { id: 'blur-trans', short: '霧', label: '遮譯文', desc: '譯文毛玻璃模糊防劇透，滑鼠移入即顯示答案' },
+  { id: 'orig-only', short: '原', label: '僅原文', desc: '僅顯示外語原文，無譯文干擾' },
+  { id: 'trans-only', short: '譯', label: '僅譯文', desc: '僅顯示中文譯文' },
+  { id: 'hidden', short: '隱', label: '隱藏', desc: '暫時隱藏字幕框（滑鼠移至頂部可隨時開啟）' }
 ];
 
 // Live sponsor links; empty strings auto-hide the corresponding button

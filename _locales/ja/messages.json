@@ -10,7 +10,7 @@
   "sourceLangLabel": { "message": "動画の原語" },
   "targetLangLabel": { "message": "翻訳先言語" },
   "themeSectionLabel": { "message": "字幕デザイン" },
-  "watchModeLabel": { "message": "視聴・マスク練習モード" },
+  "watchModeLabel": { "message": "再生モード" },
   "fontSizeLabel": { "message": "字幕フォントサイズ" },
   "lineGapLabel": { "message": "字幕の行間" },
   "showTranslationLabel": { "message": "翻訳を表示" },

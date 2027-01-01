@@ -10,7 +10,7 @@
   "sourceLangLabel": { "message": "Original Language" },
   "targetLangLabel": { "message": "Target Language" },
   "themeSectionLabel": { "message": "Subtitle Appearance" },
-  "watchModeLabel": { "message": "Watch & Mask Practice Mode" },
+  "watchModeLabel": { "message": "Playback Mode" },
   "fontSizeLabel": { "message": "Subtitle Font Size" },
   "lineGapLabel": { "message": "Line Spacing" },
   "showTranslationLabel": { "message": "Show Translation" },

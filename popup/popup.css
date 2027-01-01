@@ -381,11 +381,10 @@ select:focus-visible {
   font-size: calc(var(--pv-size, 13px) * 0.84);
   transition: filter 0.16s ease, opacity 0.16s ease;
 }
+.preview-orig.hidden,
 .preview-trans.hidden { display: none; }
-.preview-box[data-mode="blur-trans"] .preview-trans { filter: blur(4px); opacity: 0.3; }
-.preview-box[data-mode="blur-orig"] .preview-orig { filter: blur(4px); opacity: 0.3; }
-.preview-box[data-mode="listening"] .preview-orig,
-.preview-box[data-mode="listening"] .preview-trans { filter: blur(4px); opacity: 0.3; }
+.preview-box[data-display="blur-trans"] .preview-trans { filter: blur(4px); opacity: 0.3; }
+.preview-box[data-display="hidden"] { opacity: 0.32; filter: grayscale(0.6); }
 
 .pill-group {
   display: grid;
@@ -394,6 +393,14 @@ select:focus-visible {
 }
 .pill-group.cols-3 {
   grid-template-columns: repeat(3, 1fr);
+}
+.pill-group.cols-5 {
+  grid-template-columns: repeat(5, 1fr);
+  gap: 5px;
+}
+.pill-group.cols-5 .pill {
+  padding: 6px 2px;
+  font-size: 11px;
 }
 
 .pill {
@@ -408,6 +415,7 @@ select:focus-visible {
   cursor: pointer;
   transition: all 0.15s ease;
   text-align: center;
+  white-space: nowrap;
 }
 
 .pill:hover {

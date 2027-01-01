@@ -16,8 +16,9 @@ const SECRET_SETTING_KEYS = new Set(['geminiApiKey', 'groqApiKey', 'openaiApiKey
 const CONTENT_ALLOWED_SETTING_KEYS = new Set(['watchMode', 'subtitleDisplayMode', 'showTranslation']);
 const ALLOWED_AI_PROVIDERS = new Set(['free', 'gemini', 'groq', 'openai', 'chrome-ai']);
 const ALLOWED_THEMES = new Set(['classic', 'cinema', 'amber', 'custom', 'comic', 'high-contrast']);
-const ALLOWED_WATCH_MODES = new Set(['normal', 'auto-pause', 'repeat', 'blur-trans', 'blur-orig', 'listening']);
-const ALLOWED_DISPLAY_MODES = new Set(['bilingual', 'orig-only', 'trans-only', 'hidden']);
+const ALLOWED_WATCH_MODES = new Set(['normal', 'auto-pause', 'repeat']);
+const ALLOWED_DISPLAY_MODES = new Set(['bilingual', 'blur-trans', 'orig-only', 'trans-only', 'hidden']);
+const LEGACY_BLUR_WATCH_MODES = new Set(['blur-trans', 'blur-orig', 'listening']);
 const OFFSCREEN_URL = 'offscreen/audio-sync.html';
 
 const activeVideoFrameByTab = new Map();
@@ -205,13 +206,27 @@ function buildWordLevels(vocab) {
   return map;
 }
 
+function normalizeLoadedSettings(raw) {
+  const merged = { ...DEFAULT_SETTINGS, ...(raw || {}) };
+  if (LEGACY_BLUR_WATCH_MODES.has(merged.watchMode)) {
+    if (!merged.subtitleDisplayMode || merged.subtitleDisplayMode === 'bilingual') {
+      merged.subtitleDisplayMode = 'blur-trans';
+      merged.showTranslation = true;
+    }
+    merged.watchMode = 'normal';
+  } else if (!ALLOWED_WATCH_MODES.has(merged.watchMode)) {
+    merged.watchMode = 'normal';
+  }
+  return merged;
+}
+
 async function getSettings() {
   const res = await chrome.storage.local.get([STORAGE_KEYS.SETTINGS, LEGACY_STORAGE_KEYS.SETTINGS]);
   if (res[STORAGE_KEYS.SETTINGS]) {
-    return { ...DEFAULT_SETTINGS, ...res[STORAGE_KEYS.SETTINGS] };
+    return normalizeLoadedSettings(res[STORAGE_KEYS.SETTINGS]);
   }
   if (res[LEGACY_STORAGE_KEYS.SETTINGS]) {
-    const migrated = { ...DEFAULT_SETTINGS, ...res[LEGACY_STORAGE_KEYS.SETTINGS] };
+    const migrated = normalizeLoadedSettings(res[LEGACY_STORAGE_KEYS.SETTINGS]);
     await chrome.storage.local.set({ [STORAGE_KEYS.SETTINGS]: migrated });
     return migrated;
   }

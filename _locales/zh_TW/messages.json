@@ -10,7 +10,7 @@
   "sourceLangLabel": { "message": "影片原語言" },
   "targetLangLabel": { "message": "翻譯目標語言" },
   "themeSectionLabel": { "message": "字幕外觀" },
-  "watchModeLabel": { "message": "觀看與遮罩練習模式" },
+  "watchModeLabel": { "message": "播放節奏" },
   "fontSizeLabel": { "message": "字幕字體大小" },
   "lineGapLabel": { "message": "兩行字幕間距" },
   "showTranslationLabel": { "message": "顯示雙語翻譯" },

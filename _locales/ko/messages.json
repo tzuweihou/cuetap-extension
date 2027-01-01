@@ -10,7 +10,7 @@
   "sourceLangLabel": { "message": "원본 언어" },
   "targetLangLabel": { "message": "번역 언어" },
   "themeSectionLabel": { "message": "자막 스타일" },
-  "watchModeLabel": { "message": "시청 및 가리기 연습 모드" },
+  "watchModeLabel": { "message": "재생 모드" },
   "fontSizeLabel": { "message": "자막 글자 크기" },
   "lineGapLabel": { "message": "자막 줄 간격" },
   "showTranslationLabel": { "message": "번역 표시" },

@@ -178,10 +178,11 @@ assert.ok(overlayCode.includes('captureVideoThumbnail'), 'Must support scene thu
 assert.ok(overlayCode.includes('appendWordContentWithFurigana'), 'Must support Japanese kanji furigana ruby rendering');
 assert.ok(overlayCode.includes('QUICK_GLOSS'), 'Must support hover quick-gloss tooltip');
 
-const { DEFAULT_SETTINGS, SUPPORT_LINKS, WATCH_MODES } = await import('../shared/constants.js');
+const { DEFAULT_SETTINGS, SUPPORT_LINKS, WATCH_MODES, SUBTITLE_DISPLAY_MODES } = await import('../shared/constants.js');
 assert.equal(DEFAULT_SETTINGS.groqModel, 'openai/gpt-oss-20b', 'Default Groq model must be set');
 assert.equal(DEFAULT_SETTINGS.autoPauseOnSubtitleHover, true, 'Default hover-pause must be enabled');
-assert.equal(WATCH_MODES.length, 6, 'Must define all 6 watch & mask modes');
+assert.equal(WATCH_MODES.length, 3, 'Must define 3 orthogonal playback rhythm modes');
+assert.equal(SUBTITLE_DISPLAY_MODES.length, 5, 'Must define 5 orthogonal subtitle display modes');
 assert.ok(!SUPPORT_LINKS.buyMeACoffee || /^https:\/\//.test(SUPPORT_LINKS.buyMeACoffee), 'Buy Me a Coffee URL must be empty or HTTPS');
 assert.ok(!SUPPORT_LINKS.portaly || /^https:\/\//.test(SUPPORT_LINKS.portaly), 'Portaly URL must be empty or HTTPS');
 assert.ok(/^https:\/\//.test(SUPPORT_LINKS.github), 'GitHub URL must be HTTPS');
@@ -1539,10 +1540,10 @@ assert.ok(
 );
 assert.ok(
   DEFAULT_SETTINGS.subtitleDisplayMode === 'bilingual' &&
-    overlay43.includes("const SUBTITLE_DISPLAY_ORDER = ['bilingual', 'orig-only', 'trans-only', 'hidden']") &&
+    overlay43.includes("const SUBTITLE_DISPLAY_ORDER = ['bilingual', 'blur-trans', 'orig-only', 'trans-only', 'hidden']") &&
     overlay43.includes('function cycleSubtitleDisplayMode()') &&
     overlay43.includes('.lg-root[data-display="hidden"] .lg-sub-dock { display: none; }'),
-  'Overlay must implement 4-state subtitle display cycle (雙/原/譯/隱) while keeping toolbar reachable when hidden'
+  'Overlay must implement 5-state subtitle display cycle (雙/霧/原/譯/隱) while keeping toolbar reachable when hidden'
 );
 
 // 44. v1.9.7 security audit hardening & bug fixes
@@ -1630,7 +1631,44 @@ assert.ok(
   'Pass-2 security checks: YouTube timedtext URL guard, offscreen sender guard, and API input length caps must all be enforced'
 );
 
-console.log('✅ All 44 CueTap v1.9.8 security & store-release verification suites passed!');
+// 45. v1.9.9 orthogonal playback rhythm (3-state) & subtitle display (5-state) controls
+assert.deepEqual(
+  WATCH_MODES.map((m) => m.id),
+  ['normal', 'auto-pause', 'repeat'],
+  'WATCH_MODES must contain only the 3 pure playback rhythm modes'
+);
+assert.deepEqual(
+  SUBTITLE_DISPLAY_MODES.map((m) => m.id),
+  ['bilingual', 'blur-trans', 'orig-only', 'trans-only', 'hidden'],
+  'SUBTITLE_DISPLAY_MODES must contain all 5 display modes (雙/霧/原/譯/隱)'
+);
+assert.ok(
+  overlay44.includes('.lg-btn.mode-blur') &&
+    overlay44.includes('.lg-root[data-display="blur-trans"] .lg-sub-box .lg-trans') &&
+    !overlay44.includes('.lg-root[data-mode="blur-trans"]') &&
+    !overlay44.includes('.lg-root[data-mode="blur-orig"]') &&
+    !overlay44.includes('.lg-root[data-mode="listening"]') &&
+    overlay44.includes("const order = ['normal', 'auto-pause', 'repeat'];"),
+  'overlay.js must decouple blur-trans onto data-display and cycle modeBtn strictly across 3 playback rhythm modes'
+);
+assert.ok(
+  popupHtml43.includes('id="display-mode-group"') &&
+    popupHtml43.includes('pill-group cols-5') &&
+    !popupHtml43.includes('id="show-translation"') &&
+    popupHtml43.includes('雙／霧／原／譯／隱') &&
+    popupCss43.includes('.pill-group.cols-5') &&
+    popupJs44.includes('elPreviewBox.dataset.display = displayMode'),
+  'Popup must expose 3-state playback rhythm + 5-state subtitle display without redundant show-translation checkbox'
+);
+assert.ok(
+  swSrc44.includes('LEGACY_BLUR_WATCH_MODES') &&
+    swSrc44.includes('function normalizeLoadedSettings(raw)') &&
+    swSrc44.includes("new Set(['normal', 'auto-pause', 'repeat'])") &&
+    swSrc44.includes("new Set(['bilingual', 'blur-trans', 'orig-only', 'trans-only', 'hidden'])"),
+  'service-worker.js must validate 3 watch modes + 5 display modes and migrate legacy blur watch modes seamlessly'
+);
+
+console.log('✅ All 45 CueTap v1.9.9 security & store-release verification suites passed!');
 
 
 
