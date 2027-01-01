@@ -430,7 +430,8 @@
     }
   }
 
-  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (!sender || sender.id !== chrome.runtime.id || sender.tab) return;
     if (!message || message.target !== 'offscreen') return;
     if (message.type === 'OFFSCREEN_CAPTURE_AUDIO') {
       captureTabAudio(message.payload || {})

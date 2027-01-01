@@ -26,7 +26,6 @@ const inFlightAutoSyncTabs = new Set();
 
 function isExtensionUiSender(sender) {
   if (!sender || sender.id !== chrome.runtime.id) return false;
-  if (sender.tab) return false;
   const url = String(sender.url || '');
   return url.startsWith(chrome.runtime.getURL(''));
 }
@@ -1072,8 +1071,8 @@ async function lookupEnglishDictionary(word) {
 
 async function handleLookupWord(payload) {
   const settings = await getSettings();
-  const word = String(payload.word || '').trim();
-  const sentence = String(payload.sentence || '').trim();
+  const word = String(payload.word || '').trim().slice(0, 120);
+  const sentence = String(payload.sentence || '').trim().slice(0, 600);
   const targetLang = settings.targetLang || 'zh-TW';
   const sourceLang = payload.sourceLang || settings.sourceLang || 'auto';
 
@@ -1399,7 +1398,7 @@ function normalizeGrammarPayload(rawAi, sentence, isJapanese) {
 
 async function handleAnalyzeGrammar(payload) {
   const settings = await getSettings();
-  const sentence = String(payload.sentence || '').trim();
+  const sentence = String(payload.sentence || '').trim().slice(0, 600);
   const targetLang = settings.targetLang || 'zh-TW';
   const effectiveSourceLang =
     payload.sourceLang && payload.sourceLang !== 'auto' ? payload.sourceLang : settings.sourceLang || 'auto';
@@ -1576,7 +1575,7 @@ function romajiToHiragana(raw) {
 
 async function handleQuickGloss(payload) {
   const settings = await getSettings();
-  const word = String(payload?.word || '').trim();
+  const word = String(payload?.word || '').trim().slice(0, 120);
   if (!word) return { gloss: '' };
   const targetLang = settings.targetLang || 'zh-TW';
   const sourceLang = payload?.sourceLang || settings.sourceLang || 'auto';
@@ -1609,7 +1608,7 @@ async function fetchJapaneseTokenReading(kanjiWord) {
 }
 
 async function handleGetFurigana(payload) {
-  const sentence = String(payload?.sentence || '').trim();
+  const sentence = String(payload?.sentence || '').trim().slice(0, 400);
   if (!sentence || !/[\u4E00-\u9FFF]/.test(sentence)) return { map: {} };
 
   if (!memFuriganaCache) {
@@ -2561,7 +2560,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
         case 'TRANSLATE_BATCH': {
           const settings = await getSettings();
-          const texts = Array.isArray(message.texts) ? message.texts.slice(0, 30) : [];
+          const texts = Array.isArray(message.texts)
+            ? message.texts.slice(0, 30).map((t) => String(t || '').slice(0, 500))
+            : [];
           const translations = await translateBatchWithSettings(texts, settings);
           sendResponse({ ok: true, translations });
           return;

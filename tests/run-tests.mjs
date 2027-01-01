@@ -1620,7 +1620,17 @@ assert.ok(
   'sidepanel.js must neutralize CSV formula injection, cap backup uploads at 10MB, and sync SETTINGS_CHANGED'
 );
 
-console.log('✅ All 44 CueTap v1.9.7 security & store-release verification suites passed!');
+const offscreenJs44 = fs.readFileSync(path.join(ROOT, 'offscreen/audio-sync.js'), 'utf8');
+assert.ok(
+  overlay44.includes("msg.kind === 'YOUTUBE_TRACKS' && IS_YOUTUBE_PAGE") &&
+    overlay44.includes("!u.pathname.includes('/api/timedtext')") &&
+    offscreenJs44.includes('if (!sender || sender.id !== chrome.runtime.id || sender.tab) return;') &&
+    swSrc44.includes('.slice(0, 600)') &&
+    swSrc44.includes('.slice(0, 500)'),
+  'Pass-2 security checks: YouTube timedtext URL guard, offscreen sender guard, and API input length caps must all be enforced'
+);
+
+console.log('✅ All 44 CueTap v1.9.8 security & store-release verification suites passed!');
 
 
 

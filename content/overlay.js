@@ -1071,7 +1071,7 @@
       return;
     }
 
-    if (msg.kind === 'YOUTUBE_TRACKS' && Array.isArray(msg.tracks) && msg.tracks.length) {
+    if (msg.kind === 'YOUTUBE_TRACKS' && IS_YOUTUBE_PAGE && Array.isArray(msg.tracks) && msg.tracks.length) {
       const videoChanged = Boolean(msg.videoId && msg.videoId !== currentYoutubeVideoId);
       if (videoChanged) {
         if (currentYoutubeVideoId) {
@@ -1146,7 +1146,15 @@
 
   async function fetchAndRegisterYouTubeTrack(track, videoId, pot = '', potc = '') {
     try {
+      if (!IS_YOUTUBE_PAGE) return;
       const u = new URL(track.baseUrl);
+      if (
+        u.protocol !== 'https:' ||
+        !/(^|\.)youtube\.com$/i.test(u.hostname) ||
+        !u.pathname.includes('/api/timedtext')
+      ) {
+        return;
+      }
       if (pot && !u.searchParams.get('pot')) {
         u.searchParams.set('pot', pot);
         if (potc) u.searchParams.set('potc', potc);
