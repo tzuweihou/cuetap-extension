@@ -709,3 +709,42 @@ input:focus-visible {
   outline: 2px solid var(--brand);
   outline-offset: 1px;
 }
+
+/* Firefox MV3 One-Click Host Permission Banner */
+.perm-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(251, 188, 4, 0.14);
+  border: 1px solid rgba(251, 188, 4, 0.4);
+  color: #fde68a;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.perm-banner.hidden {
+  display: none;
+}
+.perm-banner-text {
+  flex: 1;
+  min-width: 0;
+}
+.btn-perm-grant {
+  appearance: none;
+  flex-shrink: 0;
+  border: 1px solid rgba(251, 188, 4, 0.55);
+  background: rgba(251, 188, 4, 0.24);
+  color: #fffbeb;
+  border-radius: 7px;
+  padding: 5px 9px;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease;
+}
+.btn-perm-grant:hover {
+  background: rgba(251, 188, 4, 0.36);
+}

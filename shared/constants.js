@@ -146,5 +146,6 @@ export const SUBTITLE_DISPLAY_MODES = [
 export const SUPPORT_LINKS = {
   buyMeACoffee: '',
   portaly: 'https://portaly.cc/cuetap/support',
+  website: 'https://tzuweihou.github.io/CueTap/',
   github: 'https://github.com/tzuweihou/cuetap-extension'
 };

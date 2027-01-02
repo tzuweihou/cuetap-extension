@@ -1721,7 +1721,69 @@ assert.ok(
   'Sidepanel vocab deletion must show custom dark frosted confirmation modal with word preview before calling DELETE_VOCAB'
 );
 
-console.log('✅ All 47 CueTap v1.9.11 security & store-release verification suites passed!');
+// 48. v1.9.12 Firefox MV3 single-codebase dual-package architecture & official CueTap website integration
+const { buildFirefoxManifest } = await import('../scripts/build-packages.mjs');
+const chromeManifest48 = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
+const fxManifest48 = buildFirefoxManifest(chromeManifest48);
+
+assert.equal(chromeManifest48.homepage_url, 'https://tzuweihou.github.io/CueTap/', 'Chrome manifest homepage_url must point to official website');
+assert.equal(SUPPORT_LINKS.website, 'https://tzuweihou.github.io/CueTap/', 'SUPPORT_LINKS.website must point to official website');
+assert.ok(
+  spHtml43.includes('id="link-website"') &&
+    spHtml43.includes('https://tzuweihou.github.io/CueTap/') &&
+    spJs44.includes("document.getElementById('link-website')"),
+  'Side panel footer must expose official CueTap website link'
+);
+
+assert.equal(fxManifest48.manifest_version, 3, 'Firefox manifest must be Manifest V3');
+assert.equal(fxManifest48.minimum_chrome_version, undefined, 'Firefox manifest must strip minimum_chrome_version');
+assert.equal(fxManifest48.side_panel, undefined, 'Firefox manifest must strip Chrome side_panel');
+assert.deepEqual(
+  fxManifest48.background,
+  { scripts: ['background/service-worker.js'], type: 'module' },
+  'Firefox manifest must use background.scripts module array'
+);
+assert.equal(
+  fxManifest48.sidebar_action?.default_panel,
+  'sidepanel/sidepanel.html',
+  'Firefox manifest must configure sidebar_action pointing to sidepanel.html'
+);
+assert.ok(
+  !fxManifest48.permissions.includes('sidePanel') &&
+    !fxManifest48.permissions.includes('tabCapture') &&
+    !fxManifest48.permissions.includes('offscreen') &&
+    fxManifest48.permissions.includes('storage') &&
+    fxManifest48.permissions.includes('tabs') &&
+    fxManifest48.permissions.includes('contextMenus'),
+  'Firefox manifest must strip Chrome-only permissions while keeping storage/tabs/contextMenus'
+);
+assert.equal(
+  fxManifest48.browser_specific_settings?.gecko?.id,
+  'cuetap@tzuweihou.github.io',
+  'Firefox manifest must declare gecko add-on ID for AMO signing'
+);
+assert.equal(
+  fxManifest48.browser_specific_settings?.gecko?.strict_min_version,
+  '140.0',
+  'Firefox manifest must declare strict_min_version 140.0'
+);
+assert.deepEqual(
+  fxManifest48.browser_specific_settings?.gecko?.data_collection_permissions?.required,
+  ['websiteContent'],
+  'Firefox manifest must declare AMO data_collection_permissions'
+);
+assert.ok(
+  popupHtml43.includes('id="host-perm-banner"') &&
+    popupHtml43.includes('id="btn-grant-host-perm"') &&
+    popupJs44.includes('globalThis.browser?.sidebarAction') &&
+    popupJs44.includes('chrome.permissions?.contains') &&
+    popupJs44.includes('chrome.permissions?.request') &&
+    swSrc44.includes('globalThis.browser?.sidebarAction') &&
+    overlay44.includes('activeVideo.mozCaptureStream'),
+  'Popup, service worker, and overlay must include full Firefox MV3 compatibility layer'
+);
+
+console.log('✅ All 48 CueTap v1.9.12 security & cross-browser verification suites passed!');
 
 
 

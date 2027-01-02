@@ -180,18 +180,60 @@ function syncUI() {
   updateLivePreview(resolvedTheme);
 }
 
-async function openSidePanel(targetTab = '') {
+const elHostPermBanner = document.getElementById('host-perm-banner');
+const elGrantHostPermBtn = document.getElementById('btn-grant-host-perm');
+const HOST_ORIGINS = ['http://*/*', 'https://*/*'];
+
+async function checkHostPermissions() {
+  if (!elHostPermBanner || !chrome.permissions?.contains) return true;
   try {
-    if (targetTab) {
-      await chrome.runtime.sendMessage({ type: 'SET_SIDEPANEL_TAB', tab: targetTab });
-    }
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (tab?.windowId != null) {
-      await chrome.sidePanel.open({ windowId: tab.windowId });
-      window.close();
-    }
+    const granted = await chrome.permissions.contains({ origins: HOST_ORIGINS });
+    elHostPermBanner.classList.toggle('hidden', Boolean(granted));
+    return Boolean(granted);
   } catch {
-    // Ignore if browser restricts sidePanel on current special page
+    elHostPermBanner.classList.add('hidden');
+    return true;
+  }
+}
+
+elGrantHostPermBtn?.addEventListener('click', () => {
+  if (!chrome.permissions?.request) return;
+  // Must invoke permissions.request synchronously inside click user gesture (Firefox MV3 requirement)
+  Promise.resolve(chrome.permissions.request({ origins: HOST_ORIGINS }))
+    .then(async (granted) => {
+      if (granted) {
+        elHostPermBanner?.classList.add('hidden');
+        await checkActiveTabStatus();
+      }
+    })
+    .catch(() => {});
+});
+
+function openSidePanel(targetTab = '') {
+  try {
+    const fxSidebar = globalThis.browser?.sidebarAction;
+    if (fxSidebar && typeof fxSidebar.open === 'function') {
+      // Firefox requires sidebarAction.open() to run synchronously inside the click user gesture
+      if (targetTab) {
+        chrome.runtime.sendMessage({ type: 'SET_SIDEPANEL_TAB', tab: targetTab }).catch(() => {});
+      }
+      Promise.resolve(fxSidebar.open())
+        .then(() => window.close())
+        .catch(() => {});
+      return;
+    }
+    (async () => {
+      if (targetTab) {
+        await chrome.runtime.sendMessage({ type: 'SET_SIDEPANEL_TAB', tab: targetTab });
+      }
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (tab?.windowId != null && chrome.sidePanel && typeof chrome.sidePanel.open === 'function') {
+        await chrome.sidePanel.open({ windowId: tab.windowId });
+        window.close();
+      }
+    })().catch(() => {});
+  } catch {
+    // Ignore if browser restricts sidePanel/sidebarAction on current special page
   }
 }
 
@@ -529,7 +571,7 @@ async function init() {
     await checkActiveTabStatus();
   });
 
-  await Promise.all([checkActiveTabStatus(), loadVocabStats()]);
+  await Promise.all([checkHostPermissions(), checkActiveTabStatus(), loadVocabStats()]);
 }
 
 init();

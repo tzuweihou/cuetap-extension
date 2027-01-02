@@ -914,10 +914,22 @@ mark.fc-hl {
   color: #ffffff;
 }
 
-.github-link {
-  display: block;
+.footer-links {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-top: 9px;
-  text-align: center;
+}
+
+.footer-sep {
+  color: rgba(154, 167, 189, 0.45);
+  font-size: 11px;
+}
+
+.github-link {
+  display: inline-block;
   font-size: 11.5px;
   color: var(--muted);
   text-decoration: none;

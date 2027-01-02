@@ -143,6 +143,7 @@ CueTap is local-first with no ads, no analytics, and no developer servers. Prefe
 - **Visibility**: Public
 - **Regions**: All regions
 - **Publisher Name**: `tzuweihou`（可於商店後台修改顯示名稱）
+- **Homepage URL**: `https://tzuweihou.github.io/CueTap/`
 - **Contact Email**: *(於商店開發者後台填入你會收信的聯絡信箱)*
 - **Support URL**: `https://github.com/tzuweihou/cuetap-extension/issues`
 
@@ -152,7 +153,8 @@ CueTap is local-first with no ads, no analytics, and no developer servers. Prefe
 
 | Version | Date | Changes | Status |
 |---------|------|---------|--------|
-| 1.9.11 | 2027-01-01 | 實測關鍵體驗三項升級：1. **徹底修復「每句暫停」與「單句循環」過衝漏停 Bug**：僅於這兩種模式播放中啟用高頻 `requestAnimationFrame` 精準監看（一般模式零耗電）、計算相鄰重疊字幕的有效邊界（`getEffectiveCueEnd`）並依倍速提前煞車，遇卡頓過衝時溫柔定格回該句時間內（不觸發 `seeked` 清空狀態），確保 100% 穩穩停在該句字幕上、按空白鍵無縫續播下一句不吞開頭；2. **側欄即時字幕字級升級＋`A- / A+` 三段記憶切換**：預設從偏小的 `13px / 12px` 升級為護眼閱讀字級 `15.5px / 14px`（同步放大行高與留白），並於狀態列右側新增 `A- / A+` 支援精巧（`14/12.5`）、標準（`15.5/14`）、大字（`17/15.5`）三段切換與記憶；3. **生字本刪除暗色霧面確認彈窗**：點垃圾桶改為跳出統一暗色確認框（顯示單字名稱與複習紀錄警示，預設焦點於「取消」並支援 `Esc`／點擊遮罩關閉），徹底防誤刪 | Ready for Store |
+| 1.9.12 | 2027-01-02 | 跨瀏覽器支援 **Firefox（Manifest V3）** ＋整合官方網站：1. **單碼雙包架構（`scripts/build-packages.mjs`）**：同一套程式碼一鍵同時產出 Chrome/Edge 與 Firefox AMO 上架包（自動轉換 `background.scripts`、`sidebar_action`、`browser_specific_settings.gecko` 與 `data_collection_permissions` 並移除 Chrome 專屬權限）；2. **Firefox 完整相容層**：支援 `browser.sidebarAction.open()` 同步手勢開啟學習側欄、Popup 新增 Firefox MV3 首次網站權限一鍵授權橫幅、並補齊無 `tabCapture` 時的友善提示；3. **全面整合官方網站（`https://tzuweihou.github.io/CueTap/`）**：更新 `manifest.json` `homepage_url`、側欄設定底部官網連結、`README.md` 與商店文件，並新增 `FIREFOX_AMO.md` 免費上架指南 | Ready for Store |
+| 1.9.11 | 2027-01-01 | 實測關鍵體驗三項升級：1. **徹底修復「每句暫停」與「單句循環」過衝漏停 Bug**：僅於這兩種模式播放中啟用高頻 `requestAnimationFrame` 精準監看（一般模式零耗電）、計算相鄰重疊字幕的有效邊界（`getEffectiveCueEnd`）並依倍速提前煞車，遇卡頓過衝時溫柔定格回該句時間內（不觸發 `seeked` 清空狀態），確保 100% 穩穩停在該句字幕上、按空白鍵無縫續播下一句不吞開頭；2. **側欄即時字幕字級升級＋`A- / A+` 三段記憶切換**：預設從偏小的 `13px / 12px` 升級為護眼閱讀字級 `15.5px / 14px`（同步放大行高與留白），並於狀態列右側新增 `A- / A+` 支援精巧（`14/12.5`）、標準（`15.5/14`）、大字（`17/15.5`）三段切換與記憶；3. **生字本刪除暗色霧面確認彈窗**：點垃圾桶改為跳出統一暗色確認框（顯示單字名稱與複習紀錄警示，預設焦點於「取消」並支援 `Esc`／點擊遮罩關閉），徹底防誤刪 | Draft |
 | 1.9.10 | 2027-01-01 | 工具列與文法彈窗體驗精修：1. **自動對軸移至頂部工具列（縮放與設定之間）**：以純波形圖示鈕呈現（3 學習膠囊 ＋ 3 工具圖示視覺對稱），收音與計算時帶動態藍光脈動提示，同時移除齒輪選單內重複的「聽聲自動對軸」列讓選單更精簡；2. **點「文法」立即自動暫停＋再點一次關閉並續播**：點擊工具列「文法」按鈕於按下瞬間即強制暫停影片並高亮按鈕（不受查詞暫停開關影響），再次點擊「文法」即可一鍵收起文法彈窗並自動繼續播放（若原本就由使用者手動暫停則尊重暫停狀態不誤播） | Draft |
 | 1.9.9 | 2027-01-01 | 徹底消除按鈕功能重疊與衝突，拆分「播放節奏」與「字幕顯示」兩條正交控制線：1. **播放模式精簡為純 3 段循環（`一般`→`每句暫停`→`單句循環`）**：專注控制影片播放節奏，點 3 下即一輪，並可與任意字幕顯示自由混搭（如「每句暫停＋遮譯文」同時啟用）；2. **字幕顯示升級為 5 段循環（`雙`→`霧`→`原`→`譯`→`隱`，快捷鍵 `E`）**：新增獨立 `霧`（遮譯文・滑鼠移入即清晰偷看）狀態，並移除與顯示模式重疊的舊版遮原文／全遮；3. **彈窗同步重整＋舊版設定無痛遷移**：彈窗首頁改為「播放節奏（3 顆）」與「字幕顯示 `E`（5 顆）」並列並移除多餘的顯示翻譯開關，舊版曾選遮罩模式的使用者自動無痛升級至 `霧` 模式 | Draft |
 | 1.9.8 | 2027-01-01 | 上架前二輪資安複檢加固：1. **嚴格鎖定 YouTube 字幕來源**：`YOUTUBE_TRACKS` 與 `fetchAndRegisterYouTubeTrack` 僅在 YouTube 網域且目標為 `https://*.youtube.com/api/timedtext` 時放行；2. **防惡意網頁燒毀 AI 額度**：對查詞、文法精講、懸停快查、假名與批次翻譯全面加上單筆字元長度上限；3. **Offscreen 收音發送者驗證**：`offscreen/audio-sync.js` 拒絕來自網頁分頁的訊息；4. **相容獨立分頁開啟側欄頁面**：放寬 `isExtensionUiSender` 依擴充專屬來源驗證（無 `web_accessible_resources` 零外洩風險） | Draft |

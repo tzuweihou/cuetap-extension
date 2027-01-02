@@ -2231,6 +2231,13 @@ async function handleRunAutoSync(message, sender) {
           needsActionClick: true,
           error: '請點擊瀏覽器右上角 CueTap 圖示（或學習側欄）中的「自動對軸」來授權分頁收音'
         };
+      } else if (!chrome.tabCapture || typeof chrome.tabCapture.getMediaStreamId !== 'function') {
+        return {
+          ok: false,
+          error:
+            fallbackCap?.error ||
+            '無法擷取此網站音訊（Firefox 不支援跨網域分頁收音，請改用側欄「對齊此句」或手動 ±0.5s 微調）'
+        };
       } else {
         return {
           ok: false,
@@ -2512,9 +2519,14 @@ chrome.runtime.onInstalled.addListener(async (details) => {
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId === 'cuetap-open-sidepanel' && tab?.windowId != null) {
     try {
-      await chrome.sidePanel.open({ windowId: tab.windowId });
+      const fxSidebar = globalThis.browser?.sidebarAction;
+      if (chrome.sidePanel && typeof chrome.sidePanel.open === 'function') {
+        await chrome.sidePanel.open({ windowId: tab.windowId });
+      } else if (fxSidebar && typeof fxSidebar.open === 'function') {
+        await fxSidebar.open();
+      }
     } catch {
-      // Ignore if sidePanel cannot open
+      // Ignore if sidePanel/sidebarAction cannot open
     }
     return;
   }

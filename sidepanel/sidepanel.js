@@ -1413,6 +1413,7 @@ async function loadVocab() {
 function applySupportLinks() {
   const grid = document.getElementById('sponsor-grid');
   const portaly = document.getElementById('link-portaly');
+  const website = document.getElementById('link-website');
   const gh = document.getElementById('link-github');
   let visibleCount = 0;
   if (portaly) {
@@ -1427,6 +1428,7 @@ function applySupportLinks() {
   if (grid) {
     grid.classList.toggle('hidden', visibleCount === 0);
   }
+  if (website && SUPPORT_LINKS.website) website.href = SUPPORT_LINKS.website;
   if (gh && SUPPORT_LINKS.github) gh.href = SUPPORT_LINKS.github;
 }
 

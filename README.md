@@ -9,9 +9,10 @@
 </p>
 
 <p align="center">
+  <a href="https://tzuweihou.github.io/CueTap/"><img src="https://img.shields.io/badge/CueTap-官方網站-4285F4?style=for-the-badge&logo=googlechrome&logoColor=fff" alt="CueTap Website"></a>
   <a href="https://portaly.cc/cuetap/support"><img src="https://img.shields.io/badge/Portaly-請開發者喝杯咖啡-D97706?style=for-the-badge&logo=heart&logoColor=fff" alt="Portaly Sponsor"></a>
   <img src="https://img.shields.io/badge/Manifest-V3-34A853?style=for-the-badge" alt="Manifest V3">
-  <img src="https://img.shields.io/badge/Chrome%20%26%20Edge-Ready-0EA5E9?style=for-the-badge" alt="Chrome & Edge">
+  <img src="https://img.shields.io/badge/Chrome%20%7C%20Edge%20%7C%20Firefox-Ready-0EA5E9?style=for-the-badge" alt="Chrome, Edge & Firefox">
   <img src="https://img.shields.io/badge/License-MIT-blue?style=for-the-badge" alt="MIT License">
 </p>
 
@@ -38,23 +39,30 @@
 
 ---
 
-## 安裝方式（Chrome / Microsoft Edge）
+## 安裝方式
 
-1. 下載本專案或最新 Release 的 `cuetap-v*-store.zip` 並解壓縮。
-2. 開啟瀏覽器擴充管理頁：
-   - Chrome：`chrome://extensions`
-   - Edge：`edge://extensions`
-3. 開啟右上角（或左側）**開發人員模式（Developer mode）**。
-4. 點選 **載入未封裝項目（Load unpacked）**，選擇包含 `manifest.json` 的資料夾即可完成安裝。
+### Chrome / Microsoft Edge
+1. 下載最新 Release 的 `cuetap-v*-chrome-edge.zip` 並解壓縮。
+2. 開啟擴充管理頁：`chrome://extensions` 或 `edge://extensions`。
+3. 開啟**開發人員模式（Developer mode）**，點選**載入未封裝項目（Load unpacked）**並選擇解壓後的資料夾即可。
+
+### Firefox（桌面版 140+）
+1. 執行 `node scripts/build-packages.mjs`（或下載 `cuetap-v*-firefox.zip`），詳見 [FIREFOX_AMO.md](FIREFOX_AMO.md)。
+2. 臨時測試可至 `about:debugging#/runtime/this-firefox` → **載入暫時附加元件**，選擇 Firefox 建置包內的 `manifest.json`。
+3. 正式發布請將 `cuetap-v*-firefox.zip` 免費上傳至 [Firefox Add-ons (AMO)](https://addons.mozilla.org/developers/) 簽章上架。
 
 ---
 
-## 本地開發與測試
+## 本地開發、測試與雙平台打包
 
 本專案使用純原生 JavaScript（Manifest V3，無須建置工具）：
 
 ```bash
+# 執行全套自動化測試
 node tests/run-tests.mjs
+
+# 一鍵同時產出 Chrome/Edge 與 Firefox 兩份商店上架 ZIP
+node scripts/build-packages.mjs
 ```
 
 ### 專案結構
